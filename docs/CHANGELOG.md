@@ -53,6 +53,21 @@ Forked from `Byt3Sh0ck/sd-webui-agent-scheduler-neo` (itself `cataclisma` +
   were being lost.
 - `id_task` handed to `txt2img`/`img2img` is now the real task id rather than
   whatever the Generate button last left in the placeholder textbox.
+- **Sampler / Steps / Seed appear in the task list again.** Forge Neo moved them
+  out of `txt2img_create_processing` into built-in always-on scripts
+  (`modules/processing_scripts/sampler.py`, `seed.py`), so they exist only
+  inside the script-argument blob and the grid columns were always blank. They
+  are now snapshotted at enqueue time — deserializing every queued task's script
+  arguments on each list refresh would be far too slow. Tasks queued before this
+  change fall back to deriving them on read.
+- **Editing Sampler / Steps on a pending task works.** Those edits were written
+  into `params["args"]`, where nothing ever read them; they are now written back
+  into the script-argument list. Editing uses raw pickle helpers rather than
+  `deserialize_script_args`, which strips the `is_cnet` marker off serialized
+  ControlNet units and would corrupt them on the way back out.
+- **The Task Queue "Output" panel is no longer an upload dropzone.** A
+  `gr.Gallery` defaults to `interactive=True` in Gradio 4; both galleries are
+  display-only and now say so (matching Forge's own output panel).
 
 ### Fixed — memory held between tasks
 

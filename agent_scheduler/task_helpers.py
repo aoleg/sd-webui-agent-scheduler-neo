@@ -6,7 +6,7 @@ import inspect
 import requests
 import numpy as np
 import torch
-from typing import Union, List, Dict
+from typing import Any, Union, List, Dict
 from enum import Enum
 from PIL import Image, ImageOps, ImageChops, ImageEnhance, ImageFilter, PngImagePlugin
 from numpy import ndarray
@@ -238,6 +238,26 @@ def serialize_script_args(script_args: List):
     return zlib.compress(pickle.dumps(script_args))
 
 
+def load_raw_script_args(script_args: Union[bytes, List]) -> List:
+    """
+    Unpickle the script arguments *without* the ControlNet transform.
+
+    ``deserialize_script_args`` pops the ``is_cnet`` marker off serialized
+    ControlNet units, so a deserialize/serialize round trip would strip the very
+    flag that lets them be rebuilt at run time. Editing a queued task must not
+    go through it.
+    """
+
+    if isinstance(script_args, bytes):
+        return pickle.loads(zlib.decompress(script_args))
+
+    return list(script_args)
+
+
+def dump_raw_script_args(script_args: List) -> bytes:
+    return zlib.compress(pickle.dumps(script_args))
+
+
 def deserialize_script_args(script_args: Union[bytes, List], UiControlNetUnit = None):
     if type(script_args) is bytes:
         script_args = pickle.loads(zlib.decompress(script_args))
@@ -341,6 +361,88 @@ def map_named_args_to_ui_task_args_list(named_args: Dict, script_args: List, is_
     args.extend(script_args)
 
     return args
+
+
+# Parameters the task list shows that are NOT arguments of
+# txt2img_create_processing / img2img on Forge Neo -- they were moved into the
+# built-in always-on scripts (modules/processing_scripts/sampler.py, seed.py),
+# so they only exist inside the opaque script-argument list.
+UI_PARAM_KEYS = ("steps", "sampler_name", "scheduler", "seed", "subseed", "subseed_strength")
+
+
+def _iter_alwayson_named_slots(is_img2img: bool):
+    """
+    Yield ``(arg_name, index_into_script_args)`` for every always-on script
+    argument whose name we can recover from the script's own signature.
+
+    ``ScriptRunner.setup_ui`` builds ``self.inputs`` with the script-selector
+    dropdown at index 0, and records each script's slice as
+    ``args_from:args_to`` -- the same indices apply to the serialized script
+    argument list.
+    """
+
+    script_runner = scripts.scripts_img2img if is_img2img else scripts.scripts_txt2img
+    if script_runner is None:
+        return
+
+    for script in getattr(script_runner, "alwayson_scripts", None) or []:
+        args_from = getattr(script, "args_from", None)
+        args_to = getattr(script, "args_to", None)
+        if args_from is None or args_to is None or args_to <= args_from:
+            continue
+
+        seen = set()
+        # `setup(p, ...)` names the arguments on the built-in scripts; `process`
+        # is the fallback for third-party ones.
+        for fn_name in ("setup", "process"):
+            fn = getattr(script, fn_name, None)
+            if fn is None:
+                continue
+            try:
+                names = inspect.getfullargspec(fn).args[2:]
+            except TypeError:
+                continue
+            for offset, name in enumerate(names):
+                if name in seen or args_from + offset >= args_to:
+                    continue
+                seen.add(name)
+                yield name, args_from + offset
+
+
+def extract_ui_params(script_args: List, is_img2img: bool) -> Dict[str, Any]:
+    """
+    Capture the generation parameters the task list displays but that live in
+    the script arguments.
+
+    Done once at enqueue time: deserializing every queued task's script
+    arguments on each list refresh would be far too slow (they are zlib+pickle
+    blobs that can contain ControlNet images).
+    """
+
+    found: Dict[str, Any] = {}
+
+    try:
+        for name, index in _iter_alwayson_named_slots(is_img2img):
+            if name in UI_PARAM_KEYS and name not in found and index < len(script_args):
+                found[name] = script_args[index]
+    except Exception as e:
+        log.warning(f"[AgentScheduler] Could not read generation params from script args: {e}")
+
+    return found
+
+
+def apply_ui_param(script_args: List, is_img2img: bool, key: str, value: Any) -> bool:
+    """Write one of `UI_PARAM_KEYS` back into the script argument list."""
+
+    try:
+        for name, index in _iter_alwayson_named_slots(is_img2img):
+            if name == key and index < len(script_args):
+                script_args[index] = value
+                return True
+    except Exception as e:
+        log.warning(f"[AgentScheduler] Could not update {key} in script args: {e}")
+
+    return False
 
 
 def map_script_args_list_to_named(script: scripts.Script, args: List):

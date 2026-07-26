@@ -38,7 +38,15 @@ from .models import (
 )
 from .task_runner import TaskRunner, forget_task_progress
 from .helpers import log, request_with_retry
-from .task_helpers import encode_image_to_base64, img2img_image_args_by_mode
+from .task_helpers import (
+    UI_PARAM_KEYS,
+    apply_ui_param,
+    dump_raw_script_args,
+    encode_image_to_base64,
+    extract_ui_params,
+    img2img_image_args_by_mode,
+    load_raw_script_args,
+)
 
 
 def api_callback(callback_url: str, task_id: str, status: TaskStatus, images: list):
@@ -165,6 +173,18 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
         task_args = TaskRunner.instance.parse_task_args(task, deserialization=False)
         named_args = task_args.named_args
         named_args["checkpoint"] = task_args.checkpoint
+        # On Forge Neo steps/sampler/seed are script arguments rather than named
+        # ones, so they arrive via the snapshot taken at enqueue time.
+        ui_params = task_args.ui_params
+        if not ui_params and task_args.is_ui and task.script_params:
+            # Task queued before that snapshot existed: derive it once.
+            try:
+                ui_params = extract_ui_params(load_raw_script_args(task.script_params), task.type == "img2img")
+            except Exception:
+                ui_params = {}
+
+        for key, value in (ui_params or {}).items():
+            named_args.setdefault(key, value)
         # remove unused args to reduce payload size
         named_args.pop("alwayson_scripts", None)
         named_args.pop("script_args", None)
@@ -298,12 +318,38 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
             task.name = body.name
             should_save = True
 
-        if body.checkpoint or body.params:
+        if body.checkpoint is not None or body.params:
             params: Dict = json.loads(task.params)
+
             if body.checkpoint is not None:
                 params["checkpoint"] = body.checkpoint
-            if body.checkpoint is not None:
-                params["args"].update(body.params)
+
+            edits: Dict = dict(body.params or {})
+            is_img2img = params.get("is_img2img", task.type == "img2img")
+
+            # steps / sampler_name and friends are script arguments on Forge Neo,
+            # so editing them means rewriting the pickled script-argument blob --
+            # the old code wrote them into `args`, where nothing ever read them.
+            script_edits = {k: v for k, v in edits.items() if k in UI_PARAM_KEYS and v is not None}
+            if script_edits and params.get("is_ui", True):
+                try:
+                    script_args = load_raw_script_args(task.script_params)
+                    changed = False
+                    for key, value in script_edits.items():
+                        if apply_ui_param(script_args, is_img2img, key, value):
+                            params.setdefault("ui_params", {})[key] = value
+                            changed = True
+                        else:
+                            log.warning(f"[AgentScheduler] No script argument named {key!r}; not updated")
+                    if changed:
+                        task.script_params = dump_raw_script_args(script_args)
+                except Exception as e:
+                    log.error(f"[AgentScheduler] Failed to update script args: {e}")
+                    return {"success": False, "message": f"Failed to update task: {e}"}
+
+            named_edits = {k: v for k, v in edits.items() if k not in UI_PARAM_KEYS}
+            if named_edits:
+                params["args"].update(named_edits)
 
             task.params = json.dumps(params)
             should_save = True

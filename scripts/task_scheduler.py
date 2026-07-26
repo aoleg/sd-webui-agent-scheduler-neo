@@ -559,12 +559,17 @@ def on_ui_tab(**_kwargs):
                             f'<div id="agent_scheduler_pending_tasks_grid" class="ag-theme-gradio" data-page-size="{grid_page_size}"></div>'
                         )
                     with gr.Column(scale=1):
+                        # interactive=False: a Gallery defaults to interactive in
+                        # Gradio 4, which renders a "Click to Upload" dropzone.
+                        # This one only ever displays the running task's preview.
                         gr.Gallery(
                             elem_id="agent_scheduler_current_task_images",
                             label="Output",
                             show_label=False,
                             columns=2,
                             object_fit="contain",
+                            interactive=False,
+                            type="pil",
                         )
             with gr.Tab("Task History", id=1, elem_id="agent_scheduler_history_tab"):
                 with gr.Row(elem_id="agent_scheduler_history_wrapper"):
@@ -614,6 +619,8 @@ def on_ui_tab(**_kwargs):
                             columns=2,
                             preview=True,
                             object_fit="contain",
+                            interactive=False,
+                            type="pil",
                         )
                         with gr.Row(
                             elem_id="agent_scheduler_history_result_actions",

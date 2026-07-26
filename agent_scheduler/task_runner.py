@@ -38,6 +38,7 @@ from .task_helpers import (
     deserialize_img2img_image_args,
     deserialize_script_args,
     encode_image_to_base64,
+    extract_ui_params,
     map_named_args_to_ui_task_args_list,
     map_ui_task_args_list_to_named_args,
     serialize_api_task_args,
@@ -64,6 +65,7 @@ class ParsedTaskArgs(BaseModel):
     checkpoint: Optional[str] = None
     vae: Optional[str] = None
     additional_modules: Optional[List[str]] = None
+    ui_params: Dict[str, Any] = {}
 
 
 def _strip_html(text: str) -> str:
@@ -172,6 +174,10 @@ class TaskRunner:
                 "args": named_args,
                 "checkpoint": checkpoint,
                 "additional_modules": additional_modules,
+                # steps / sampler / seed are script arguments on Forge Neo, not
+                # named ones; snapshot them so the task list can show them
+                # without unpickling every task's script args on each refresh.
+                "ui_params": extract_ui_params(script_args, is_img2img),
                 "is_ui": True,
                 "is_img2img": is_img2img,
             }
@@ -283,6 +289,7 @@ class TaskRunner:
         checkpoint = parsed.get("checkpoint", None)
         vae = parsed.get("vae", None)
         additional_modules = parsed.get("additional_modules", None)
+        ui_params: Dict[str, Any] = parsed.get("ui_params", None) or {}
         named_args: Dict[str, Any] = parsed["args"]
         script_args: List[Any] = parsed.get("script_args", task.script_params)
 
@@ -303,6 +310,7 @@ class TaskRunner:
             checkpoint=checkpoint,
             vae=vae,
             additional_modules=additional_modules,
+            ui_params=ui_params,
         )
 
     # ------------------------------------------------------------------ #
