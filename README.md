@@ -1,0 +1,109 @@
+# Agent Scheduler Neo (Yet Another Fork)
+
+Agent Scheduler Neo is a task queue for **Forge Neo** (`sd-webui-forge-classic`). It lets you stack up txt2img and img2img jobs instead of babysitting one generation at a time.
+
+I went looking for a working scheduler extension for Forge Neo and found two forks, both half-working. The UI was unreliable, VRAM crept up over a long queue, and neither could switch checkpoints between queued tasks, which was also broken in the original Forge. I had Claude do a full overhaul of the extension to fix those three things properly.
+
+The base is [sd-webui-agent-scheduler](https://github.com/ArtVentureX/sd-webui-agent-scheduler) by ArtVentureX, reached by way of the Gradio 4 ports from supersonic13, cataclisma, and Byt3Sh0ck. Those ports carried A1111's assumptions over unchanged, and several of those assumptions are simply wrong on Forge Neo. The reasoning behind each fix is written out below so it can be checked, not taken on faith. No generation code is touched; this is a UI/UX layer plus a queue runner.
+
+## Compatibility
+
+- Forge Neo (`sd-webui-forge-classic`) 2.2x, Gradio 4.40
+- Also runs on A1111 and SD.Next; every Forge-specific path sits behind a feature check in `agent_scheduler/forge_compat.py`
+
+## What was wrong, and what changed
+
+### Why did Enqueue only work after pressing F5?
+
+Short answer: its click handler was registered too late for the browser to see it.
+
+Longer answer: `Blocks.launch()` takes a snapshot of `blocks.config`, and that snapshot is what every browser fetches from `/config` to wire up event handlers. Upstream registered the Enqueue button's `click()` inside `on_app_started`, which runs *after* `launch()`. So the handler existed on the server but was missing from the page the browser had already built. Reloading re-fetched the config, by then updated, which is why F5 "fixed" it and why it looked random: it worked only if the browser fetched `/config` after the `app_started` callbacks had finished, a race the auto-launched browser usually lost.
+
+The old fork's fix was a blind `location.reload()` on first load. That's gone. The button is now bound from `on_ui_tabs`, which runs after both txt2img and img2img register their Generate handlers and *before* `launch()`. So the dependency is in the very first config any browser sees.
+
+One exception: the "Append to main UI" placement option still binds late, by construction, since that UI can only be built after launch. The extension logs a warning and still needs one reload there. "As a tab", the default, is unaffected.
+
+### Why did Enqueue drop 3 to 5 of your generation arguments?
+
+Short answer: it ran the argument list through a function built for a different button.
+
+Longer answer: the JS handler passed everything through Forge's `create_submit_args()`, which strips the last 3, 4, or 5 values on the assumption that Gradio appended the output components' current values, the way it does for Generate. Enqueue's dependency declares no outputs, so Gradio passes only the inputs, nothing extra. `create_submit_args` then trimmed real arguments whenever it found an array sitting at index −5, −4, or −3, and the tail of that argument list is script arguments. So whether enqueueing worked at all came down to which extensions you happened to have installed. Nothing gets trimmed now, and the Python side raises a clear error instead of silently mis-mapping if the list is ever short.
+
+### Why did a task name break every other argument?
+
+Short answer: the task name and a checkbox were smuggled through a string meant for something else, and recovered by guessing at its shape.
+
+Longer answer: upstream packed both the task name and the "queue with all checkpoints" flag into the task-id argument, then tried to recover the layout by pattern-matching that string: does it start with `task(`, or is it longer than 8 characters with a dash in it. A task named `night` matches neither pattern, so the handler took the wrong branch and shifted every following argument by one slot. Both values now travel in their own hidden argument, as JSON.
+
+### Why didn't per-task checkpoint selection do anything?
+
+Short answer: the override was written in a format Forge Neo doesn't recognize, so it was silently thrown away.
+
+Longer answer: upstream appended `"Model hash: <title>"` to `override_settings_texts`. That string gets resolved through `OptionInfo.infotext`, and on Forge Neo the setting for `sd_model_checkpoint` is tagged `"Model"`, not `"Model hash"`. There's no `"VAE"` entry either. Both overrides were discarded before the task ran, so every queued task used whatever checkpoint happened to already be loaded. "Queue with all checkpoints" did nothing.
+
+This fork skips the infotext round-trip entirely. It calls Forge's own `main_entry.checkpoint_change()` and `refresh_model_loading_parameters()` before the task runs, the same path the checkpoint dropdown itself uses. That also sidesteps a second problem: `process_images` restores the previous `override_settings` value in a `finally` block, which leaves `processing.need_global_unload` set and forces a full model unload and reload before the *next* generation, even if it uses the same checkpoint. Consecutive tasks on one checkpoint now cost nothing extra. VAE and text-encoder selection are captured at enqueue time and replayed the same way, and left alone if they can't be resolved rather than being cleared.
+
+### Why were task results garbled, and out-of-memory errors never caught?
+
+Short answer: Forge Neo's functions return one more value than A1111's, and upstream read fixed positions.
+
+Longer answer: Forge Neo's `txt2img` and `img2img` return five values, not four; a video output was inserted at index 1. Upstream read `result[1]` as the generation info, but that's the video's `gr.update` object, and scanned `result[2]` for the string `"CUDA out of memory"`, but that's actually the generation info. So task history stored a `{'__type__': 'update', ...}` dict instead of real infotext, and out-of-memory errors were never detected. The payload is now located by content, not position, and OOM detection also checks `main_thread.last_exception`, which is where Forge actually records the cause.
+
+### Why did img2img sketch and inpaint lose their masks?
+
+Short answer: the image-argument map assumed A1111's data shape.
+
+Longer answer: A1111 packs the inpaint canvas into a single dict-valued argument, `init_img_with_mask["image"]` and `["mask"]`, and has a separate original for inpaint-sketch, `inpaint_color_sketch_orig`. Forge Neo's ForgeCanvas instead passes flat background and foreground images under `*_fg` names. The map is now derived from whichever signature is actually in use, instead of hard-coded.
+
+### Why did VRAM grow over a long unattended queue?
+
+None of these is individually large, but they all sit on the path a queue runs down for hours at a time.
+
+- **A duplicate live-preview poller.** `showTaskProgress` called `submit()` and `submit_img2img()` just to mirror previews into the main gallery, which started a second `/internal/progress` poll loop per task. Every poll decodes the current latent (the in-progress image, before the final decode step) through the VAE on whatever HTTP worker thread served the request, and each distinct thread doing CUDA work allocates its own cuBLAS/cuDNN handles and workspace memory that never gets released. This poller is gone; the scheduler's own gallery poller was already doing the job.
+- **A new worker thread every drain cycle.** `execute_pending_tasks_threading()` spawned a fresh thread each time it ran, and API tasks generate inline on that thread, the same per-thread CUDA cost, once per cycle. There's now exactly one long-lived worker.
+- **Live-preview state not cleared.** `State.begin()` clears `current_latent` and `current_image`, but `State.end()` doesn't. Between queued tasks, that pinned a CUDA tensor for as long as the runner sat idle. Now cleared explicitly.
+- **A retained task object in `main_thread.loop()`.** Its `task` local stays bound after the work finishes, holding the full argument list (init images, ControlNet units) and every produced `PIL.Image` until the next generation replaces it. A no-op task is now pushed through the loop after each queued one, to let that go.
+- **`progress.pending_tasks` never drained.** Entries were added at enqueue time and only ever removed by `progress.start_task`, so anything deleted or cleared before running stayed in that dict for the life of the process, and `/internal/progress` sorts the whole thing on every poll.
+
+### Could a queued task run twice?
+
+Short answer: yes. The API's "run now" endpoint started its own generation thread after checking `progress.current_task`, which could race both the queue worker and any generation already running from the UI. It now just prioritizes the task and wakes the one worker thread instead of starting a second.
+
+## New settings (Settings → Agent Scheduler)
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Unload all models between queued tasks | off | Calls Forge's `unload_all_models()` after every task. Slower, but keeps VRAM flat on long unattended runs. |
+| Log VRAM usage after each queued task | off | Prints allocated / reserved / free VRAM and the loaded-model count to the console after each task. |
+| Save the checkpoint chosen by a queued task to config.json | off | Off by default so an unattended queue doesn't rewrite your UI defaults. |
+
+## Diagnosing VRAM growth
+
+1. Turn on **Log VRAM usage after each queued task** and queue 10 or more tasks.
+2. If `reserved` climbs steadily while `allocated` returns to baseline, that's allocator fragmentation or per-thread CUDA workspaces; try turning off **Live previews** (Settings → Live previews) for a run and compare.
+3. If `loaded models` grows, models aren't being released; turn on **Unload all models between queued tasks**.
+4. If `allocated` itself climbs, something is holding onto tensors; the log is what to report if you file an issue.
+
+## Installation
+
+Clone into `extensions/`:
+
+```bash
+git clone <this-repo-url> extensions/sd-webui-agent-scheduler-neo
+```
+
+`sqlalchemy` installs automatically on first launch.
+
+## Building the UI bundle
+
+`javascript/agent-scheduler.iife.js` is prebuilt. The TypeScript in `ui/` is kept in sync with it; `javascript/agent-scheduler-neo.js` holds the hand-written enqueue helpers, kept separate so the Forge-specific behavior stays readable.
+
+```bash
+cd ui && yarn install && yarn build
+```
+
+## Credits
+
+- [ArtVentureX/sd-webui-agent-scheduler](https://github.com/ArtVentureX/sd-webui-agent-scheduler), the original extension
+- supersonic13, cataclisma, Byt3Sh0ck, for the Gradio 4 / Forge Neo ports this builds on
+- Haoming02, for [sd-webui-forge-classic](https://github.com/Haoming02/sd-webui-forge-classic)
