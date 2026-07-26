@@ -370,6 +370,18 @@ def map_named_args_to_ui_task_args_list(named_args: Dict, script_args: List, is_
 UI_PARAM_KEYS = ("steps", "sampler_name", "scheduler", "seed", "subseed", "subseed_strength")
 
 
+def _script_title(script) -> str:
+    try:
+        return script.title() or ""
+    except Exception:
+        return getattr(script, "name", None) or ""
+
+
+def _is_builtin_script(script) -> bool:
+    filename = (getattr(script, "filename", None) or "").replace("\\", "/")
+    return "/modules/processing_scripts/" in filename
+
+
 def _iter_alwayson_named_slots(is_img2img: bool):
     """
     Yield ``(arg_name, index_into_script_args)`` for every always-on script
@@ -379,13 +391,21 @@ def _iter_alwayson_named_slots(is_img2img: bool):
     dropdown at index 0, and records each script's slice as
     ``args_from:args_to`` -- the same indices apply to the serialized script
     argument list.
+
+    WebUI's own scripts are visited first: third-party extensions are free to
+    name an argument ``seed`` or ``steps`` too (ComfyUI-SPEED and
+    NDDG_Great_Nodes both have a ``seed``), and the built-in Sampler/Seed
+    scripts are the ones the task list actually means.
     """
 
     script_runner = scripts.scripts_img2img if is_img2img else scripts.scripts_txt2img
     if script_runner is None:
         return
 
-    for script in getattr(script_runner, "alwayson_scripts", None) or []:
+    alwayson = list(getattr(script_runner, "alwayson_scripts", None) or [])
+    alwayson.sort(key=lambda s: 0 if _is_builtin_script(s) else 1)
+
+    for script in alwayson:
         args_from = getattr(script, "args_from", None)
         args_to = getattr(script, "args_to", None)
         if args_from is None or args_to is None or args_to <= args_from:
@@ -429,6 +449,73 @@ def extract_ui_params(script_args: List, is_img2img: bool) -> Dict[str, Any]:
         log.warning(f"[AgentScheduler] Could not read generation params from script args: {e}")
 
     return found
+
+
+def get_script_layout(is_img2img: bool) -> Dict[str, Any]:
+    """
+    Snapshot how the always-on scripts are laid out in the argument list.
+
+    Script arguments are purely positional: every script reads
+    ``p.script_args[args_from:args_to]``. Installing, removing or reordering an
+    extension shifts every slice after it, so a task queued under one layout
+    would silently feed its settings to a different script. Recording the layout
+    lets that be detected instead of generating with scrambled parameters.
+    """
+
+    script_runner = scripts.scripts_img2img if is_img2img else scripts.scripts_txt2img
+    if script_runner is None:
+        return {}
+
+    entries = []
+    for script in getattr(script_runner, "alwayson_scripts", None) or []:
+        args_from = getattr(script, "args_from", None)
+        args_to = getattr(script, "args_to", None)
+        if args_from is None or args_to is None:
+            continue
+        entries.append([_script_title(script), args_from, args_to])
+
+    return {"count": len(getattr(script_runner, "inputs", None) or []), "scripts": entries}
+
+
+def describe_script_layout_change(stored: Dict[str, Any], is_img2img: bool):
+    """
+    Compare a stored layout against the current one.
+
+    Returns ``(is_fatal, message)``; ``message`` is None when nothing changed.
+    """
+
+    if not stored:
+        return False, None
+
+    current = get_script_layout(is_img2img)
+    if not current:
+        return False, None
+
+    stored_count = stored.get("count")
+    if stored_count is not None and current.get("count") != stored_count:
+        return True, (
+            f"the script argument list changed size ({stored_count} -> {current.get('count')}); "
+            "an extension was added, removed or updated since this task was queued"
+        )
+
+    stored_scripts = [tuple(x) for x in stored.get("scripts", [])]
+    current_scripts = [tuple(x) for x in current.get("scripts", [])]
+    if stored_scripts and current_scripts and stored_scripts != current_scripts:
+        stored_names = {x[0] for x in stored_scripts}
+        current_names = {x[0] for x in current_scripts}
+        added = sorted(current_names - stored_names)
+        removed = sorted(stored_names - current_names)
+        detail = []
+        if added:
+            detail.append(f"added {added}")
+        if removed:
+            detail.append(f"removed {removed}")
+        return True, (
+            "the always-on script layout changed"
+            + (f" ({'; '.join(detail)})" if detail else " (arguments moved)")
+        )
+
+    return False, None
 
 
 def apply_ui_param(script_args: List, is_img2img: bool, key: str, value: Any) -> bool:

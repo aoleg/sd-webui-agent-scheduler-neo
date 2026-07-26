@@ -35,10 +35,12 @@ from .helpers import (
     log,
 )
 from .task_helpers import (
+    describe_script_layout_change,
     deserialize_img2img_image_args,
     deserialize_script_args,
     encode_image_to_base64,
     extract_ui_params,
+    get_script_layout,
     map_named_args_to_ui_task_args_list,
     map_ui_task_args_list_to_named_args,
     serialize_api_task_args,
@@ -66,6 +68,7 @@ class ParsedTaskArgs(BaseModel):
     vae: Optional[str] = None
     additional_modules: Optional[List[str]] = None
     ui_params: Dict[str, Any] = {}
+    script_layout: Dict[str, Any] = {}
 
 
 def _strip_html(text: str) -> str:
@@ -178,6 +181,10 @@ class TaskRunner:
                 # named ones; snapshot them so the task list can show them
                 # without unpickling every task's script args on each refresh.
                 "ui_params": extract_ui_params(script_args, is_img2img),
+                # Script arguments are positional, so an extension appearing or
+                # disappearing silently reassigns them. Record the layout to
+                # catch that instead of generating with scrambled settings.
+                "script_layout": get_script_layout(is_img2img),
                 "is_ui": True,
                 "is_img2img": is_img2img,
             }
@@ -290,6 +297,7 @@ class TaskRunner:
         vae = parsed.get("vae", None)
         additional_modules = parsed.get("additional_modules", None)
         ui_params: Dict[str, Any] = parsed.get("ui_params", None) or {}
+        script_layout: Dict[str, Any] = parsed.get("script_layout", None) or {}
         named_args: Dict[str, Any] = parsed["args"]
         script_args: List[Any] = parsed.get("script_args", task.script_params)
 
@@ -311,6 +319,7 @@ class TaskRunner:
             vae=vae,
             additional_modules=additional_modules,
             ui_params=ui_params,
+            script_layout=script_layout,
         )
 
     # ------------------------------------------------------------------ #
@@ -482,6 +491,17 @@ class TaskRunner:
 
             task_args = self.parse_task_args(task)
             task_meta = {"is_img2img": is_img2img, "is_ui": task_args.is_ui, "task": task}
+
+            if task_args.is_ui:
+                fatal, change = describe_script_layout_change(task_args.script_layout, is_img2img)
+                if change:
+                    if fatal:
+                        raise RuntimeError(
+                            f"Extension settings for this task can no longer be applied: {change}. "
+                            "Script arguments are positional, so running it now would hand its "
+                            "settings to the wrong scripts -- re-queue the task."
+                        )
+                    log.warning(f"[AgentScheduler] Task {task_id}: {change}")
 
             model_changed = self.__apply_model_selection(task_args)
 

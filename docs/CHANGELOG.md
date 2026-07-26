@@ -113,6 +113,20 @@ Forked from `Byt3Sh0ck/sd-webui-agent-scheduler-neo` (itself `cataclisma` +
 - `javascript/agent-scheduler-neo.js` — hand-written enqueue helpers, kept out
   of the minified bundle.
 
+### Added — extension-settings safety
+
+- **Detect an always-on script layout change.** Script arguments are purely
+  positional: every script reads `p.script_args[args_from:args_to]`, so
+  installing, removing or updating an extension reassigns every slice after it.
+  A task queued under the old layout would silently feed its settings to a
+  different script. The layout is now recorded at enqueue time and a task that
+  no longer matches fails with a clear message instead of generating with
+  scrambled parameters.
+- **Built-in scripts win when resolving `steps` / `seed`.** Third-party
+  extensions are free to name an argument `seed` (ComfyUI-SPEED and
+  NDDG_Great_Nodes both do); WebUI's own `modules/processing_scripts` are now
+  consulted first so the task list shows the real sampler seed.
+
 ### Known limitations
 
 - With `Task queue UI placement = Append to main UI`, the Enqueue dependency is
@@ -121,3 +135,11 @@ Forked from `Byt3Sh0ck/sd-webui-agent-scheduler-neo` (itself `cataclisma` +
   "As a tab" placement is unaffected.
 - API-submitted tasks still use `override_settings` for checkpoint/VAE, matching
   the stock WebUI API contract.
+- Extension settings are captured positionally, as WebUI itself stores them.
+  Changing which extensions are installed invalidates queued tasks; they are
+  detected and rejected rather than run with the wrong settings, so re-queue
+  after installing or removing an extension.
+- Settings an extension keeps in `shared.opts` (the Settings tab) rather than in
+  its own UI controls are global: a queued task uses whatever the value is when
+  it runs, not when it was queued. None of ComfyUI-SPEED, NDDG_Great_Nodes,
+  Neo-VAE-Utils or neo_jankhidiffusion do this.
