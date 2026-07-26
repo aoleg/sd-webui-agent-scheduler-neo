@@ -386,6 +386,29 @@ button.ts-btn-action {
   }
 }
 
+// The checkpoint dropdown and its refresh button share one line. The wrapper
+// above is a column, and the refresh ToolButton is a sibling of the dropdown's
+// <form> rather than a child of it, so without this row the two stack.
+#txt2img_enqueue_checkpoint_row,
+#img2img_enqueue_checkpoint_row {
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: calc(var(--layout-gap) / 2);
+
+  // the dropdown's form wrapper takes the remaining width...
+  > .form {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  // ...and the refresh button keeps its natural size
+  > button {
+    flex: 0 0 auto;
+    align-self: stretch;
+  }
+}
+
 :not(#txt2img_generate_box) > #txt2img_enqueue_wrapper,
 :not(#img2img_generate_box) > #img2img_enqueue_wrapper {
   align-self: flex-start;

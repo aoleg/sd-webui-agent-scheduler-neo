@@ -135,21 +135,31 @@ class Script(scripts.Script):
         with gr.Row(elem_id=f"{id_part}_enqueue_wrapper") as row:
             self.enqueue_row = row
             hide_checkpoint = getattr(shared.opts, "queue_button_hide_checkpoint", True)
-            self.checkpoint_dropdown = gr.Dropdown(
-                choices=get_checkpoint_choices(),
-                value=checkpoint_current,
-                show_label=False,
-                interactive=True,
+
+            # The wrapper is laid out as a *column* (style.css) so that Enqueue
+            # sits on its own line below. The checkpoint dropdown and its
+            # refresh button therefore need their own row, or the button drops
+            # onto a line of its own -- the stylesheet has always expected
+            # `#..._enqueue_wrapper > div:first-child` to be that row.
+            with gr.Row(
+                elem_id=f"{id_part}_enqueue_checkpoint_row",
                 visible=not hide_checkpoint,
-                elem_id=f"{id_part}_enqueue_checkpoint",
-            )
-            if not hide_checkpoint:
-                create_refresh_button(
-                    self.checkpoint_dropdown,
-                    refresh_checkpoints,
-                    lambda: {"choices": get_checkpoint_choices()},
-                    f"refresh_{id_part}_checkpoint",
+            ):
+                self.checkpoint_dropdown = gr.Dropdown(
+                    choices=get_checkpoint_choices(),
+                    value=checkpoint_current,
+                    show_label=False,
+                    interactive=True,
+                    min_width=0,
+                    elem_id=f"{id_part}_enqueue_checkpoint",
                 )
+                if not hide_checkpoint:
+                    create_refresh_button(
+                        self.checkpoint_dropdown,
+                        refresh_checkpoints,
+                        lambda: {"choices": get_checkpoint_choices()},
+                        f"refresh_{id_part}_checkpoint",
+                    )
             # Per-click options (task name, queue-with-all-checkpoints) get their
             # own slot. Upstream smuggled them through the task-id argument and
             # then guessed, from the *shape* of that string, which of two
