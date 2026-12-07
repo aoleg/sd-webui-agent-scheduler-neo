@@ -91,7 +91,7 @@ Beside **Enqueue** there are two small buttons, and under it one line of text:
 
 A task that goes into a paused queue just sits there, which is easy to miss from the txt2img tab. The Enqueue button now answers "Queued (paused)" and a notice says so.
 
-The row can be switched off in the settings; Enqueue alone then looks as before.
+The buttons and the status line have one setting each. The buttons take no height; the status line takes one line. With the status line off, the queue state is in the tooltip of the ⏸ / ▶ button, and ▶ is shown in amber while the queue is paused. With both off, Enqueue looks as before.
 
 ## In the task lists
 
@@ -104,7 +104,8 @@ The row can be switched off in the settings; Enqueue alone then looks as before.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Show the queue status, Pause / Resume and Unload models at the Enqueue button | on | The row described above. Needs a UI reload. |
+| Show the queue status | on | The status line under Enqueue. Needs a UI reload. |
+| Show Pause / Resume and Unload models at the Enqueue button | on | The two buttons beside Enqueue. Needs a UI reload. |
 | Unload all models after this many idle minutes | 0 (never) | Counts from the end of the last generation, queued or manual, and then unloads all models from VRAM and RAM. Nothing is unloaded while something runs. The next generation loads the models again. |
 | Unload all models between queued tasks | off | Calls Forge's `unload_all_models()` after every task. Slower, but keeps VRAM flat on long unattended runs. |
 | Log VRAM usage after each queued task | off | Prints allocated / reserved / free VRAM and the loaded-model count to the console after each task. |

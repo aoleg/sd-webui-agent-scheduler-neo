@@ -401,7 +401,7 @@ const QUEUE_POLL_IDLE_MS = 30 * 1000;
 let queueStatus: QueueStatus | null = null;
 let queuePollTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** The Enqueue wrappers (one per tab) that carry the status line and buttons. */
+/** The Enqueue wrappers (one per tab) that carry the status line, the buttons or both. */
 function queueControlRows() {
   return Array.from(gradioApp().querySelectorAll<HTMLElement>('.agent-scheduler-has-controls'));
 }
@@ -426,12 +426,25 @@ function renderQueueStatus() {
     row.classList.toggle('queue-paused', status.paused);
     row.classList.toggle('queue-running', status.running && !status.paused);
 
+    const text = describeQueue(status);
+
     const label = row.querySelector<HTMLElement>('.agent-scheduler-queue-status');
     if (label != null) {
-      label.textContent = describeQueue(status);
+      label.textContent = text;
       label.title = status.paused
         ? 'Queued tasks wait until the queue is resumed.'
         : 'Queued tasks run one after another.';
+    }
+
+    // The status line can be switched off on its own; the buttons then still
+    // tell the queue state on hover.
+    const pause = row.querySelector<HTMLElement>('.agent-scheduler-pause');
+    if (pause != null) {
+      pause.title = `${text}. Pause the task queue; the running task finishes.`;
+    }
+    const resume = row.querySelector<HTMLElement>('.agent-scheduler-resume');
+    if (resume != null) {
+      resume.title = `${text}. Resume the task queue.`;
     }
   });
 }
@@ -454,7 +467,8 @@ function scheduleQueuePoll() {
     clearTimeout(queuePollTimer);
     queuePollTimer = null;
   }
-  // Nothing to keep current when there is no status line or nobody looks at it.
+  // Nothing to keep current with neither status line nor buttons, or when
+  // nobody looks at the page.
   if (document.hidden || queueControlRows().length === 0) return;
 
   const active =

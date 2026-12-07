@@ -11,7 +11,7 @@ Five things taken as ideas from `bluelovers/sd-webui-agent-scheduler` and writte
 
 ### Added
 
-- **Queue status and controls beside Enqueue.** Pause / Resume, Unload models, and a status line ("Queue running, 3 waiting"). The buttons have no Gradio events; the bundle calls the HTTP API, so nothing is added to the config snapshot. Setting: `Show the queue status, Pause / Resume and Unload models at the Enqueue button` (on).
+- **Queue status and controls beside Enqueue.** Pause / Resume, Unload models, and a status line ("Queue running, 3 waiting"). The buttons have no Gradio events; the bundle calls the HTTP API, so nothing is added to the config snapshot. Two settings, both on: `Show the queue status` for the line, which takes height, and `Show Pause / Resume and Unload models at the Enqueue button` for the buttons, which do not. Without the line, the queue state is in the tooltip of the Pause / Resume button.
 - **A notice when a task is queued into a paused queue**, and "Queued (paused)" on the button.
 - **`Unload all models after this many idle minutes`** (0 = never). One daemon timer; counts from the end of the last generation, queued or manual; holds WebUI's queue lock while it unloads and does nothing while a job runs.
 - **Task list highlights.** Running row in the queue; failed and interrupted rows in the history; a mark on tasks that finished while the page was open, cleared by a click and kept in memory only.

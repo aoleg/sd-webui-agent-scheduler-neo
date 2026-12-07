@@ -491,6 +491,12 @@ button.ts-btn-action {
   &:not(.queue-paused) .agent-scheduler-resume {
     display: none !important;
   }
+
+  // Resume only shows while the queue is paused. With the status line switched
+  // off it is the one sign of that, so it gets the same colour.
+  .agent-scheduler-resume {
+    color: #d97706;
+  }
 }
 
 // Row tints. A gradient on top of the row's own colour keeps the zebra stripes

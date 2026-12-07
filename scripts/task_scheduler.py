@@ -175,9 +175,13 @@ class Script(scripts.Script):
     def add_enqueue_button(self):
         id_part = "img2img" if self.is_img2img else "txt2img"
 
-        show_controls = getattr(shared.opts, "queue_button_show_controls", True)
+        # Two independent extras: the buttons beside Enqueue cost no height,
+        # the status line under it does.
+        show_buttons = getattr(shared.opts, "queue_button_show_controls", True)
+        show_status = getattr(shared.opts, "queue_button_show_status", True)
         wrapper_classes = []
-        if show_controls:
+        if show_buttons or show_status:
+            # the bundle keeps the queue state current on wrappers with this class
             wrapper_classes.append("agent-scheduler-has-controls")
             if getattr(shared.opts, "queue_paused", False):
                 wrapper_classes.append("queue-paused")
@@ -221,16 +225,23 @@ class Script(scripts.Script):
                 show_label=False,
                 elem_id=f"{id_part}_enqueue_options",
             )
-            if show_controls:
-                self.add_queue_controls(id_part)
+            if show_buttons:
+                self.add_queue_buttons(id_part)
             else:
                 self.submit_button = gr.Button("Enqueue", elem_id=f"{id_part}_enqueue", variant="primary")
 
-    def add_queue_controls(self, id_part: str):
+            if show_status:
+                # One line of text ("Queue paused, 3 waiting"), filled in by the bundle.
+                gr.HTML(
+                    "<span class='agent-scheduler-queue-status'></span>",
+                    elem_id=f"{id_part}_enqueue_status",
+                    elem_classes=["agent-scheduler-queue-status-block"],
+                )
+
+    def add_queue_buttons(self, id_part: str):
         """
         Enqueue with, beside it, the two things one wants without leaving the
-        tab -- pause or resume the queue, give the VRAM back -- and the queue
-        state in a line below.
+        tab: pause or resume the queue, and give the VRAM back.
 
         Only Enqueue has a Gradio event. The bundle wires the rest to the HTTP
         API, so they need no dependency in the config snapshot and work on a
@@ -257,12 +268,6 @@ class Script(scripts.Script):
                 elem_classes=["agent-scheduler-unload"],
                 tooltip="Unload all models from VRAM and RAM.",
             )
-
-        gr.HTML(
-            "<span class='agent-scheduler-queue-status'></span>",
-            elem_id=f"{id_part}_enqueue_status",
-            elem_classes=["agent-scheduler-queue-status-block"],
-        )
 
     # ------------------------------------------------------------------ #
     # activity, for the idle unload timer
@@ -870,10 +875,20 @@ def on_ui_settings():
         ),
     )
     shared.opts.add_option(
+        "queue_button_show_status",
+        shared.OptionInfo(
+            True,
+            "Show the queue status (needs a UI reload)",
+            gr.Checkbox,
+            {},
+            section=section,
+        ),
+    )
+    shared.opts.add_option(
         "queue_button_show_controls",
         shared.OptionInfo(
             True,
-            "Show the queue status, Pause / Resume and Unload models at the Enqueue button (needs a UI reload)",
+            "Show Pause / Resume and Unload models at the Enqueue button (needs a UI reload)",
             gr.Checkbox,
             {},
             section=section,
