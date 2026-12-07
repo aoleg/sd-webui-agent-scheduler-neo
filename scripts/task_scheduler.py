@@ -21,7 +21,7 @@ from modules.shared import list_checkpoint_tiles, refresh_checkpoints
 from modules.ui import create_refresh_button
 from modules.ui_common import save_files
 
-from agent_scheduler import forge_compat
+from agent_scheduler import forge_compat, idle_unload
 from agent_scheduler.api import regsiter_apis
 from agent_scheduler.db import TaskStatus
 from agent_scheduler.db import init as init_db
@@ -99,40 +99,90 @@ class Script(scripts.Script):
         return scripts.AlwaysVisible
 
     def after_component(self, component, **_kwargs):
-        generate_id = "txt2img_generate" if self.is_txt2img else "img2img_generate"
-        generate_box = "txt2img_generate_box" if self.is_txt2img else "img2img_generate_box"
-        actions_column_id = "txt2img_actions_column" if self.is_txt2img else "img2img_actions_column"
-        neg_id = "txt2img_neg_prompt" if self.is_txt2img else "img2img_neg_prompt"
-        toprow_id = "txt2img_toprow" if self.is_txt2img else "img2img_toprow"
+        elem_id = getattr(component, "elem_id", None)
+        if not elem_id:
+            return
 
-        def add_enqueue_row(elem_id):
-            parent = component.parent
-            while parent is not None:
-                if parent.elem_id == elem_id:
-                    self.add_enqueue_button()
-                    component.parent.children.pop()
-                    parent.add(self.enqueue_row)
-                    break
-                parent = parent.parent
-
-        if component.elem_id == generate_id:
+        tab = "txt2img" if self.is_txt2img else "img2img"
+        if elem_id == f"{tab}_generate":
+            # Created in every layout, rendered or not. The binding pass needs it.
             self.generate_button = component
-            if getattr(shared.opts, "compact_prompt_box", False):
-                add_enqueue_row(generate_box)
-            else:
-                if getattr(shared.opts, "queue_button_placement", placement_under_generate) == placement_under_generate:
-                    add_enqueue_row(actions_column_id)
-        elif component.elem_id == neg_id:
-            if not getattr(shared.opts, "compact_prompt_box", False):
-                if (
-                    getattr(shared.opts, "queue_button_placement", placement_under_generate)
-                    == placement_between_prompt_and_generate
-                ):
-                    add_enqueue_row(toprow_id)
+
+        if self.enqueue_row is not None:
+            return
+
+        under_generate = (
+            getattr(shared.opts, "queue_button_placement", placement_under_generate) == placement_under_generate
+        )
+
+        if getattr(shared.opts, "prompt_box_style", None) == "Compact":
+            # Forge Neo, Settings > UI Alternatives > Prompt Layout = Compact. The prompts move
+            # into the Generate tab and the generate box is built unrendered,
+            # then rendered at the top of the results column. There is no
+            # toprow and no actions column to mount into, so the classic paths
+            # below never match and the tab ended up without an Enqueue button.
+            #
+            # The wrapper goes *beside* the generate box, not into it: Forge
+            # lays Interrupt and Skip out as absolute overlays that cover the
+            # whole box, Enqueue included.
+            if under_generate:
+                if elem_id in (f"{tab}_results_panel", f"{tab}_gallery"):
+                    self.mount_enqueue_row(component, f"{tab}_results", before=f"{tab}_results_panel")
+            elif elem_id == f"{tab}_neg_prompt":
+                self.mount_enqueue_row(component, f"{tab}_prompt_container")
+        elif getattr(shared.opts, "compact_prompt_box", False):
+            # A1111's compact prompt box
+            if elem_id == f"{tab}_generate":
+                self.mount_enqueue_row(component, f"{tab}_generate_box")
+        elif under_generate:
+            if elem_id == f"{tab}_generate":
+                self.mount_enqueue_row(component, f"{tab}_actions_column")
+        elif elem_id == f"{tab}_neg_prompt":
+            self.mount_enqueue_row(component, f"{tab}_toprow")
+
+    def mount_enqueue_row(self, component, container_id: str, before: Optional[str] = None) -> bool:
+        """
+        Build the Enqueue row and put it into the ancestor of ``component``
+        whose elem_id is ``container_id`` -- at the end, or in front of the
+        child called ``before``. Does nothing when there is no such ancestor.
+        """
+
+        container = getattr(component, "parent", None)
+        while container is not None and getattr(container, "elem_id", None) != container_id:
+            container = getattr(container, "parent", None)
+        if container is None:
+            return False
+
+        self.add_enqueue_button()
+        row = self.enqueue_row
+
+        # The row was appended to whichever block is open right now.
+        owner = getattr(row, "parent", None)
+        if owner is not None and row in owner.children:
+            owner.children.remove(row)
+
+        index = len(container.children)
+        if before is not None:
+            for i, child in enumerate(container.children):
+                if getattr(child, "elem_id", None) == before:
+                    index = i
+                    break
+
+        container.children.insert(index, row)
+        row.parent = container
+        return True
 
     def add_enqueue_button(self):
         id_part = "img2img" if self.is_img2img else "txt2img"
-        with gr.Row(elem_id=f"{id_part}_enqueue_wrapper") as row:
+
+        show_controls = getattr(shared.opts, "queue_button_show_controls", True)
+        wrapper_classes = []
+        if show_controls:
+            wrapper_classes.append("agent-scheduler-has-controls")
+            if getattr(shared.opts, "queue_paused", False):
+                wrapper_classes.append("queue-paused")
+
+        with gr.Row(elem_id=f"{id_part}_enqueue_wrapper", elem_classes=wrapper_classes) as row:
             self.enqueue_row = row
             hide_checkpoint = getattr(shared.opts, "queue_button_hide_checkpoint", True)
 
@@ -171,7 +221,58 @@ class Script(scripts.Script):
                 show_label=False,
                 elem_id=f"{id_part}_enqueue_options",
             )
+            if show_controls:
+                self.add_queue_controls(id_part)
+            else:
+                self.submit_button = gr.Button("Enqueue", elem_id=f"{id_part}_enqueue", variant="primary")
+
+    def add_queue_controls(self, id_part: str):
+        """
+        Enqueue with, beside it, the two things one wants without leaving the
+        tab -- pause or resume the queue, give the VRAM back -- and the queue
+        state in a line below.
+
+        Only Enqueue has a Gradio event. The bundle wires the rest to the HTTP
+        API, so they need no dependency in the config snapshot and work on a
+        page that was served before the queue UI existed.
+        """
+
+        with gr.Row(elem_id=f"{id_part}_enqueue_controls", elem_classes=["agent-scheduler-enqueue-controls"]):
             self.submit_button = gr.Button("Enqueue", elem_id=f"{id_part}_enqueue", variant="primary")
+            ToolButton(
+                "⏸",
+                elem_id=f"{id_part}_enqueue_pause",
+                elem_classes=["agent-scheduler-pause"],
+                tooltip="Pause the task queue. The running task finishes.",
+            )
+            ToolButton(
+                "▶",
+                elem_id=f"{id_part}_enqueue_resume",
+                elem_classes=["agent-scheduler-resume"],
+                tooltip="Resume the task queue.",
+            )
+            ToolButton(
+                "⏏",
+                elem_id=f"{id_part}_enqueue_unload",
+                elem_classes=["agent-scheduler-unload"],
+                tooltip="Unload all models from VRAM and RAM.",
+            )
+
+        gr.HTML(
+            "<span class='agent-scheduler-queue-status'></span>",
+            elem_id=f"{id_part}_enqueue_status",
+            elem_classes=["agent-scheduler-queue-status-block"],
+        )
+
+    # ------------------------------------------------------------------ #
+    # activity, for the idle unload timer
+    # ------------------------------------------------------------------ #
+
+    def before_process(self, p, *args):
+        idle_unload.touch()
+
+    def postprocess(self, p, processed, *args):
+        idle_unload.touch()
 
     # ------------------------------------------------------------------ #
     # binding
@@ -769,6 +870,16 @@ def on_ui_settings():
         ),
     )
     shared.opts.add_option(
+        "queue_button_show_controls",
+        shared.OptionInfo(
+            True,
+            "Show the queue status, Pause / Resume and Unload models at the Enqueue button (needs a UI reload)",
+            gr.Checkbox,
+            {},
+            section=section,
+        ),
+    )
+    shared.opts.add_option(
         "queue_ui_placement",
         shared.OptionInfo(
             ui_placement_as_tab,
@@ -825,6 +936,18 @@ def on_ui_settings():
             section=section,
         ),
     )
+    shared.opts.add_option(
+        idle_unload.OPTION,
+        shared.OptionInfo(
+            0,
+            "Unload all models after this many idle minutes, queued and manual generations alike (0 = never)",
+            gr.Slider,
+            {"minimum": 0, "maximum": 240, "step": 1},
+            section=section,
+        ),
+    )
+    if hasattr(shared.opts, "onchange"):
+        shared.opts.onchange(idle_unload.OPTION, idle_unload.reschedule, call=False)
     shared.opts.add_option(
         "queue_log_vram_usage",
         shared.OptionInfo(

@@ -69,10 +69,43 @@ None of these is individually large, but they all sit on the path a queue runs d
 
 Short answer: yes. The API's "run now" endpoint started its own generation thread after checking `progress.current_task`, which could race both the queue worker and any generation already running from the UI. It now just prioritizes the task and wakes the one worker thread instead of starting a second.
 
+### Why was there no Enqueue button with the Compact prompt layout?
+
+Short answer: the button was mounted into containers that the Compact layout does not create.
+
+Longer answer: with Settings → UI Alternatives → Prompt Layout set to Compact, Forge Neo moves the prompts into the Generation tab and builds the generate box unrendered, then renders it at the top of the results column. There is no `txt2img_toprow` and no `txt2img_actions_column`. The extension looked for exactly those two, found neither, and created no button at all; the check it used for a compact layout (`compact_prompt_box`) is an A1111 option that Forge Neo does not have. The button now goes under the generate box in the results column, or under the negative prompt when the placement is "Between Prompt and Generate button". It sits beside the generate box, not inside it, because Forge lays Interrupt and Skip out as overlays that cover the whole box.
+
+### Why did a failed task's error end with "Time taken: 4.2 sec."?
+
+Short answer: the tags were stripped from the whole HTML log, statistics included.
+
+Longer answer: a failed generation returns `<div class='error'>` with the HTML-escaped message, followed by the timing and VRAM block. Removing the tags from all of it stored the statistics as part of the error, and left `&#x27;` and `&lt;` in the text. The error block is now taken alone and unescaped.
+
+## On the generation tabs
+
+Beside **Enqueue** there are two small buttons, and under it one line of text:
+
+- **⏸ / ▶** pauses or resumes the queue. A running task finishes; nothing new starts while paused.
+- **⏏** unloads all models from VRAM and RAM, the same as Settings → Actions → Unload All Models. It does nothing while a generation is running.
+- The status line reads "Queue empty", "Queue running, 3 waiting" or "Queue paused, 3 waiting". It is updated every 5 seconds while the queue works and every 30 seconds otherwise, and not at all while the browser tab is in the background.
+
+A task that goes into a paused queue just sits there, which is easy to miss from the txt2img tab. The Enqueue button now answers "Queued (paused)" and a notice says so.
+
+The row can be switched off in the settings; Enqueue alone then looks as before.
+
+## In the task lists
+
+- The running task has a tinted row in the Task Queue.
+- Failed and interrupted tasks have tinted rows in the Task History.
+- A task that finished while the page was open is shown in bold with a mark at the left edge until you click it. This is kept in the page only; a reload starts clean.
+- The Prompt and Negative Prompt cells have a copy button, shown while the pointer is on the row. It also works when WebUI is opened from another machine over plain HTTP, where browsers do not offer the clipboard API.
+
 ## New settings (Settings → Agent Scheduler)
 
 | Setting | Default | What it does |
 | --- | --- | --- |
+| Show the queue status, Pause / Resume and Unload models at the Enqueue button | on | The row described above. Needs a UI reload. |
+| Unload all models after this many idle minutes | 0 (never) | Counts from the end of the last generation, queued or manual, and then unloads all models from VRAM and RAM. Nothing is unloaded while something runs. The next generation loads the models again. |
 | Unload all models between queued tasks | off | Calls Forge's `unload_all_models()` after every task. Slower, but keeps VRAM flat on long unattended runs. |
 | Log VRAM usage after each queued task | off | Prints allocated / reserved / free VRAM and the loaded-model count to the console after each task. |
 | Save the checkpoint chosen by a queued task to config.json | off | Off by default so an unattended queue doesn't rewrite your UI defaults. |
@@ -83,6 +116,11 @@ Short answer: yes. The API's "run now" endpoint started its own generation threa
 2. If `reserved` climbs steadily while `allocated` returns to baseline, that's allocator fragmentation or per-thread CUDA workspaces; try turning off **Live previews** (Settings → Live previews) for a run and compare.
 3. If `loaded models` grows, models aren't being released; turn on **Unload all models between queued tasks**.
 4. If `allocated` itself climbs, something is holding onto tensors; the log is what to report if you file an issue.
+
+## API additions
+
+- `GET /agent-scheduler/v1/queue/status` returns `current_task_id`, `total_pending_tasks`, `paused` and `running` without the task list, so it is cheap to poll.
+- `POST /agent-scheduler/v1/unload-models` unloads all models and answers `{"success": ..., "message": ...}`. It refuses while a generation is running.
 
 ## Installation
 
@@ -96,7 +134,7 @@ git clone <this-repo-url> extensions/sd-webui-agent-scheduler-neo
 
 ## Building the UI bundle
 
-`javascript/agent-scheduler.iife.js` is prebuilt. The TypeScript in `ui/` is kept in sync with it; `javascript/agent-scheduler-neo.js` holds the hand-written enqueue helpers, kept separate so the Forge-specific behavior stays readable.
+`javascript/agent-scheduler.iife.js` and `style.css` are prebuilt from the TypeScript and SCSS in `ui/`, with no edits by hand. `javascript/agent-scheduler-neo.js` holds the hand-written enqueue helpers, which the bundle calls; they are kept separate so the Forge-specific behavior stays readable.
 
 ```bash
 cd ui && yarn install && yarn build
@@ -106,4 +144,5 @@ cd ui && yarn install && yarn build
 
 - [ArtVentureX/sd-webui-agent-scheduler](https://github.com/ArtVentureX/sd-webui-agent-scheduler), the original extension
 - supersonic13, cataclisma, Byt3Sh0ck, for the Gradio 4 / Forge Neo ports this builds on
+- [bluelovers/sd-webui-agent-scheduler](https://github.com/bluelovers/sd-webui-agent-scheduler), where the ideas for the Compact layout support, the idle unload, the controls beside Enqueue and the list highlights come from; the code here is written anew
 - Haoming02, for [sd-webui-forge-classic](https://github.com/Haoming02/sd-webui-forge-classic)

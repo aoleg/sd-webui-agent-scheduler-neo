@@ -1,7 +1,6 @@
 import ctypes
 import json
 import os
-import re
 import subprocess
 import threading
 import time
@@ -23,7 +22,7 @@ from modules.call_queue import queue_lock, wrap_gradio_call
 from modules.img2img import img2img
 from modules.txt2img import txt2img
 
-from . import forge_compat
+from . import forge_compat, idle_unload
 from .db import Task, TaskStatus, task_manager
 from .helpers import (
     _exit,
@@ -69,10 +68,6 @@ class ParsedTaskArgs(BaseModel):
     additional_modules: Optional[List[str]] = None
     ui_params: Dict[str, Any] = {}
     script_layout: Dict[str, Any] = {}
-
-
-def _strip_html(text: str) -> str:
-    return re.sub(r"<[^>]+>", " ", text or "").strip()
 
 
 def forget_task_progress(task_id: str):
@@ -538,6 +533,10 @@ class TaskRunner:
                 unload_models=getattr(shared.opts, "queue_free_vram_between_tasks", False),
             )
 
+            # A task that failed before it reached the scripts never reported
+            # itself; the idle countdown starts when the task is over, always.
+            idle_unload.touch()
+
             if self.debug_memory:
                 delta = forge_compat.format_vram_delta(vram_before, forge_compat.vram_snapshot())
                 if delta:
@@ -642,7 +641,9 @@ class TaskRunner:
                 if forge_compat.result_is_oom(result, log_html):
                     res = OutOfMemoryError()
                 elif geninfo is None:
-                    res = Exception(_strip_html(log_html) or "Generation produced no output")
+                    res = Exception(
+                        forge_compat.error_text_from_log(log_html) or "Generation produced no output"
+                    )
                 else:
                     res = geninfo
             except Exception as e:

@@ -22,8 +22,10 @@ working there.
 """
 
 import gc
+import html
 import json
 import os
+import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -131,6 +133,41 @@ def result_is_empty(result) -> bool:
     if isinstance(result, (list, tuple)) and len(result) == 0:
         return True
     return False
+
+
+_ERROR_DIV = re.compile(
+    r"<div\b[^>]*\bclass\s*=\s*(['\"])[^'\"]*\berror\b[^'\"]*\1[^>]*>(.*?)</div>",
+    re.IGNORECASE | re.DOTALL,
+)
+_PERFORMANCE_DIV = re.compile(
+    r"<div\b[^>]*\bclass\s*=\s*(['\"])[^'\"]*\bperformance\b[^'\"]*\1[^>]*>.*?</div>",
+    re.IGNORECASE | re.DOTALL,
+)
+_HTML_TAG = re.compile(r"<[^>]+>")
+
+
+def error_text_from_log(log_html: str) -> str:
+    """
+    The human-readable error inside the HTML log of a failed generation.
+
+    ``wrap_gradio_call_no_job`` returns ``<div class='error'>`` holding the
+    HTML-escaped message, and the timing/VRAM ``<div class='performance'>`` is
+    appended behind it.  Stripping the tags from the whole string stored
+    "RuntimeError: ... Time taken: 4.2 sec. A: 1.2 GB ..." as the failure text,
+    with ``&#x27;`` and ``&lt;`` left in it.  Take the error block alone and
+    undo the escaping; without such a block, at least leave the statistics out.
+    """
+
+    text = log_html or ""
+
+    match = _ERROR_DIV.search(text)
+    if match is not None:
+        text = match.group(2)
+    else:
+        text = _PERFORMANCE_DIV.sub(" ", text)
+
+    text = html.unescape(_HTML_TAG.sub(" ", text))
+    return " ".join(text.split())
 
 
 # --------------------------------------------------------------------------- #
@@ -356,6 +393,104 @@ def release_between_tasks(*, model_changed: bool = False, unload_models: bool = 
         devices.torch_gc()
     except Exception:
         pass
+
+
+def generation_in_progress() -> bool:
+    """True while anything -- a queued task, the Generate button, the API -- is running a job."""
+
+    try:
+        from modules import progress
+
+        if progress.current_task is not None:
+            return True
+    except Exception:
+        pass
+
+    state = shared.state
+    return bool(getattr(state, "job", "")) or (getattr(state, "job_count", 0) or 0) != 0
+
+
+def _run_on_main_thread(func, timeout: float) -> Tuple[bool, Optional[BaseException]]:
+    """
+    Run ``func`` where Forge runs every generation, and wait for it -- but not
+    forever.  Returns ``(finished, exception)``.  Off Forge there is no such
+    thread and ``func`` runs right here.
+    """
+
+    outcome: Dict[str, Any] = {"error": None}
+
+    def guarded():
+        try:
+            func()
+        except BaseException as e:  # reported to the caller, not to main_thread.last_exception
+            outcome["error"] = e
+
+    mt = forge_main_thread
+    if mt is None:
+        guarded()
+        return True, outcome["error"]
+
+    task_id = mt.async_run(guarded)
+    deadline = time.monotonic() + timeout
+    with mt.condition:
+        while task_id not in mt.finished_tasks and time.monotonic() < deadline:
+            mt.condition.wait(timeout=0.5)
+        finished = mt.finished_tasks.pop(task_id, None) is not None
+
+    return finished, outcome["error"]
+
+
+def _unload_all_models_now() -> None:
+    from modules import sd_models
+
+    # The same call as Settings > Actions > "Unload All Models": VRAM and RAM.
+    sd_models.unload_model_weights()
+
+
+def unload_models(timeout: float = 120.0) -> Tuple[bool, str]:
+    """
+    Unload every model from VRAM and RAM, unless a generation is running.
+
+    Holds WebUI's queue lock for the duration, so a generation that starts in
+    the meantime waits for the unload instead of racing it.  Returns
+    ``(success, message)``; the next generation loads its models again.
+    """
+
+    busy = False, "A generation is running, the models stay loaded."
+
+    if generation_in_progress():
+        return busy
+
+    from modules.call_queue import queue_lock
+
+    if not queue_lock.acquire(blocking=False):
+        return busy
+
+    try:
+        if generation_in_progress():
+            return busy
+
+        _clear_live_preview_state()
+        _clear_conditioning_cache()
+
+        finished, error = _run_on_main_thread(_unload_all_models_now, timeout)
+        if error is not None:
+            log.error(f"[AgentScheduler] Unloading the models failed: {error}")
+            return False, f"Unloading the models failed: {error}"
+        if not finished:
+            return False, "WebUI is busy, the models will be unloaded as soon as it is free."
+
+        gc.collect()
+        try:
+            from modules import devices
+
+            devices.torch_gc()
+        except Exception:
+            pass
+
+        return True, "Models unloaded."
+    finally:
+        queue_lock.release()
 
 
 def vram_snapshot() -> Optional[Dict[str, float]]:

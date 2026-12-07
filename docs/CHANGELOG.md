@@ -1,5 +1,27 @@
 # Changelog
 
+## aoleg fork — Compact layout, idle unload, queue controls
+
+Five things taken as ideas from `bluelovers/sd-webui-agent-scheduler` and written anew for this fork.
+
+### Fixed
+
+- **No Enqueue button with Forge Neo's Compact prompt layout.** The button was mounted into `{tab}_actions_column` or `{tab}_toprow`, and the Compact layout creates neither; the compact check itself read `compact_prompt_box`, an A1111 option Forge Neo does not have. The button now goes into `{tab}_results` under the generate box, or into `{tab}_prompt_container` for the "Between Prompt and Generate button" placement.
+- **The stored error of a failed task carried the timing / VRAM statistics and HTML entities.** Only the `<div class='error'>` block is taken now, and it is unescaped.
+
+### Added
+
+- **Queue status and controls beside Enqueue.** Pause / Resume, Unload models, and a status line ("Queue running, 3 waiting"). The buttons have no Gradio events; the bundle calls the HTTP API, so nothing is added to the config snapshot. Setting: `Show the queue status, Pause / Resume and Unload models at the Enqueue button` (on).
+- **A notice when a task is queued into a paused queue**, and "Queued (paused)" on the button.
+- **`Unload all models after this many idle minutes`** (0 = never). One daemon timer; counts from the end of the last generation, queued or manual; holds WebUI's queue lock while it unloads and does nothing while a job runs.
+- **Task list highlights.** Running row in the queue; failed and interrupted rows in the history; a mark on tasks that finished while the page was open, cleared by a click and kept in memory only.
+- **Copy button in the Prompt and Negative Prompt cells**, with a hidden-textarea fallback for pages opened over plain HTTP from another machine.
+- `GET /agent-scheduler/v1/queue/status` and `POST /agent-scheduler/v1/unload-models`.
+
+### Changed
+
+- `javascript/agent-scheduler.iife.js` is again a plain build of `ui/`. The committed bundle had been edited by hand to call the helpers in `agent-scheduler-neo.js`; the TypeScript now does that itself.
+
 ## aoleg fork — Forge Neo correctness pass
 
 Forked from `Byt3Sh0ck/sd-webui-agent-scheduler-neo` (itself `cataclisma` +

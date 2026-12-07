@@ -26,6 +26,7 @@ def _model_to_dict(model):
 
 from modules import shared, progress, sd_models, sd_samplers
 
+from . import forge_compat, idle_unload
 from .db import Task, TaskStatus, task_manager
 from .models import (
     Txt2ImgApiTaskArgs,
@@ -535,6 +536,25 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
         shared.opts.queue_paused = False
         TaskRunner.instance.execute_pending_tasks_threading()
         return {"success": True, "message": "Queue resumed."}
+
+    @app.get("/agent-scheduler/v1/queue/status", dependencies=deps)
+    def queue_state():
+        """The queue's state without the task list -- cheap enough to poll."""
+
+        return {
+            "current_task_id": progress.current_task,
+            "total_pending_tasks": task_manager.count_tasks(status="pending"),
+            "paused": TaskRunner.instance.paused,
+            "running": TaskRunner.instance.is_executing_task,
+        }
+
+    @app.post("/agent-scheduler/v1/unload-models", dependencies=deps)
+    def unload_models():
+        success, message = forge_compat.unload_models(timeout=60.0)
+        if success:
+            idle_unload.mark_unloaded()
+            log.info("[AgentScheduler] Models unloaded on request")
+        return {"success": success, "message": message}
 
     @app.post("/agent-scheduler/v1/queue/clear", dependencies=deps)
     def clear_queue():

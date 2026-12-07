@@ -414,6 +414,153 @@ button.ts-btn-action {
   align-self: flex-start;
 }
 
+// Forge Neo's Compact prompt layout has no toprow: the wrapper sits in the
+// results column (under the generate box) or in the prompt container, and
+// takes the full width there like the generate box does.
+#txt2img_results > #txt2img_enqueue_wrapper,
+#img2img_results > #img2img_enqueue_wrapper,
+#txt2img_prompt_container > #txt2img_enqueue_wrapper,
+#img2img_prompt_container > #img2img_enqueue_wrapper {
+  align-self: stretch;
+  flex: 0 0 auto;
+  flex-grow: 0 !important;
+  width: 100%;
+  min-width: 0;
+}
+
+// Enqueue with Pause / Resume and Unload models beside it, and the queue state
+// in a line below. Gradio gives every child of a row `flex: 1 1 0%` and a
+// 160px minimum from a selector that outranks a plain class, hence !important.
+.agent-scheduler-enqueue-controls {
+  flex: 0 0 auto !important;
+  flex-direction: row;
+  flex-wrap: nowrap !important;
+  align-items: stretch;
+  gap: calc(var(--layout-gap) / 2);
+
+  > button {
+    margin: 0;
+  }
+
+  > button:not(.tool) {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+  }
+
+  > button.tool {
+    flex: 0 0 auto !important;
+    align-self: stretch;
+    height: auto;
+    max-height: none;
+  }
+}
+
+.agent-scheduler-queue-status-block {
+  flex: 0 0 auto !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  margin: 0;
+  padding: 0 !important;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  overflow: hidden;
+}
+
+.agent-scheduler-queue-status {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  line-height: 1.3;
+  color: var(--body-text-color-subdued);
+}
+
+.agent-scheduler-has-controls {
+  &.queue-running .agent-scheduler-queue-status {
+    color: var(--color-accent);
+  }
+
+  &.queue-paused .agent-scheduler-queue-status {
+    color: #d97706;
+    font-weight: 600;
+  }
+
+  &.queue-paused .agent-scheduler-pause,
+  &:not(.queue-paused) .agent-scheduler-resume {
+    display: none !important;
+  }
+}
+
+// Row tints. A gradient on top of the row's own colour keeps the zebra stripes
+// and the selection colour underneath.
+.ag-theme-gradio {
+  .ag-row.task-row-running {
+    background-image: linear-gradient(
+      color-mix(in srgb, var(--color-accent) 14%, transparent),
+      color-mix(in srgb, var(--color-accent) 14%, transparent)
+    );
+  }
+
+  .ag-row.task-row-failed {
+    background-image: linear-gradient(
+      color-mix(in srgb, var(--error-text-color, #ef4444) 11%, transparent),
+      color-mix(in srgb, var(--error-text-color, #ef4444) 11%, transparent)
+    );
+  }
+
+  .ag-row.task-row-interrupted {
+    background-image: linear-gradient(
+      color-mix(in srgb, var(--body-text-color-subdued) 9%, transparent),
+      color-mix(in srgb, var(--body-text-color-subdued) 9%, transparent)
+    );
+  }
+
+  // finished while this page was open and not looked at yet
+  .ag-row.task-row-unread {
+    font-weight: 600;
+  }
+  .ag-pinned-left-cols-container .ag-row.task-row-unread {
+    box-shadow: inset 4px 0 0 var(--color-accent);
+  }
+}
+
+.ts-prompt-cell {
+  .ts-btn-copy {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    display: inline-flex;
+    padding: 3px;
+    border: 1px solid var(--border-color-primary);
+    border-radius: var(--button-small-radius);
+    background: var(--background-fill-primary);
+    color: var(--body-text-color);
+    line-height: 0;
+    opacity: 0;
+    transition: opacity 0.1s ease;
+
+    svg {
+      width: 16px;
+      height: 16px;
+    }
+
+    &:hover {
+      color: var(--color-accent);
+    }
+
+    &:focus-visible {
+      opacity: 1;
+    }
+  }
+
+  .ag-row-hover & .ts-btn-copy,
+  .ag-row:hover & .ts-btn-copy {
+    opacity: 0.9;
+  }
+}
+
 #img2img_toprow .interrogate-col.has-queue-button {
   min-width: unset !important;
   flex-direction: row !important;

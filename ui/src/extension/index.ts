@@ -16,6 +16,7 @@ import { Notyf } from 'notyf';
 import bookmark from '../assets/icons/bookmark.svg?raw';
 import bookmarked from '../assets/icons/bookmark-filled.svg?raw';
 import cancelIcon from '../assets/icons/cancel.svg?raw';
+import copyIcon from '../assets/icons/copy.svg?raw';
 import deleteIcon from '../assets/icons/delete.svg?raw';
 import playIcon from '../assets/icons/play.svg?raw';
 import rotateIcon from '../assets/icons/rotate.svg?raw';
@@ -36,6 +37,17 @@ import 'notyf/notyf.min.css';
 import './index.scss';
 
 let notyf: Notyf | undefined;
+
+/** Options for the *next* Enqueue click; see javascript/agent-scheduler-neo.js. */
+type EnqueueOptions = { name?: string; allCheckpoints?: boolean };
+
+/** GET /agent-scheduler/v1/queue/status */
+type QueueStatus = {
+  current_task_id: string | null;
+  total_pending_tasks: number;
+  paused: boolean;
+  running: boolean;
+};
 
 declare global {
   let opts: object;
@@ -58,6 +70,9 @@ declare global {
   function submit_img2img(...args: any[]): any[];
   function submit_enqueue(...args: any[]): any[];
   function submit_enqueue_img2img(...args: any[]): any[];
+  // javascript/agent-scheduler-neo.js -- hand-written, outside this bundle
+  function agent_scheduler_set_options(is_img2img: boolean, options: EnqueueOptions): void;
+  function agent_scheduler_take_options(is_img2img: boolean): string;
   function agent_scheduler_status_filter_changed(value: string): void;
   function appendContextMenuOption(selector: string, label: string, callback: () => void): void;
   function modalSaveImage(event: Event): void;
@@ -133,6 +148,7 @@ const sharedGridOptions: GridOptions<Task> = {
           autoHeight: true,
           wrapText: true,
           cellClass: 'wrap-cell',
+          cellRenderer: promptCellRenderer,
         },
         {
           field: 'params.negative_prompt',
@@ -143,6 +159,7 @@ const sharedGridOptions: GridOptions<Task> = {
           autoHeight: true,
           wrapText: true,
           cellClass: 'wrap-cell',
+          cellRenderer: promptCellRenderer,
         },
         {
           field: 'params.checkpoint',
@@ -276,50 +293,230 @@ function initSearchInput(selector: string) {
 //   return importInput;
 // }
 
-async function notify(response: ResponseStatus) {
+async function getNotyf() {
   if (notyf == null) {
     const Notyf = await import('notyf');
     notyf = new Notyf.Notyf({
       position: { x: 'center', y: 'bottom' },
       duration: 3000,
+      types: [{ type: 'warning', background: '#d97706', icon: false }],
     });
   }
+  return notyf;
+}
 
+async function notify(response: ResponseStatus) {
+  const toast = await getNotyf();
   if (response.success) {
-    notyf.success(response.message);
+    toast.success(response.message);
   } else {
-    notyf.error(response.message);
+    toast.error(response.message);
   }
+}
+
+async function notifyWarning(message: string) {
+  (await getNotyf()).open({ type: 'warning', message });
 }
 
 window.notify = notify;
 window.origRandomId = window.randomId;
 
 /**
- * Options for the *next* Enqueue click, per tab.
- *
- * Upstream smuggled the task name (and the "queue with all checkpoints"
- * marker) through the task-id argument and then recovered the argument layout
- * by pattern-matching that string on the Python side -- so a task name shorter
- * than nine characters and without a dash shifted every argument by one.
- * They travel in their own dedicated argument slot now.
+ * `navigator.clipboard` exists only in a secure context, and a WebUI opened
+ * from another machine on the LAN (http://192.168...) is not one. The hidden
+ * textarea is the way that still works there.
  */
-type EnqueueOptions = { name?: string; allCheckpoints?: boolean };
-
-const pendingEnqueueOptions: Record<string, EnqueueOptions | null> = {
-  txt2img: null,
-  img2img: null,
-};
-
-function setEnqueueOptions(isImg2Img: boolean, options: EnqueueOptions) {
-  pendingEnqueueOptions[isImg2Img ? 'img2img' : 'txt2img'] = options;
+function copyWithTextarea(text: string): boolean {
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.top = '0';
+  area.style.left = '-9999px';
+  document.body.appendChild(area);
+  area.select();
+  let copied = false;
+  try {
+    copied = document.execCommand('copy'); // eslint-disable-line deprecation/deprecation
+  } catch {
+    copied = false;
+  }
+  area.remove();
+  return copied;
 }
 
-function takeEnqueueOptions(isImg2Img: boolean): string {
-  const key = isImg2Img ? 'img2img' : 'txt2img';
-  const options = pendingEnqueueOptions[key] ?? {};
-  pendingEnqueueOptions[key] = null;
-  return JSON.stringify(options);
+function copyToClipboard(text: string): Promise<boolean> {
+  if (window.isSecureContext && navigator.clipboard != null) {
+    return navigator.clipboard.writeText(text).then(
+      () => true,
+      () => copyWithTextarea(text)
+    );
+  }
+  return Promise.resolve(copyWithTextarea(text));
+}
+
+/** Prompt text plus a copy button that shows while the pointer is on the row. */
+function promptCellRenderer({ value }: ICellRendererParams<Task, string | undefined>) {
+  const node = document.createElement('div');
+  node.className = 'ts-prompt-cell';
+
+  const text = document.createElement('span');
+  text.textContent = value ?? '';
+  node.appendChild(text);
+
+  if (value != null && value !== '') {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.title = 'Copy';
+    button.className = 'ts-btn-copy';
+    button.innerHTML = copyIcon;
+    // A click on the button is not a click on the row: no selection change,
+    // and a double click must not put the queue row into edit mode.
+    ['mousedown', 'dblclick'].forEach(type =>
+      button.addEventListener(type, e => e.stopPropagation())
+    );
+    button.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      copyToClipboard(value).then(copied =>
+        notify({
+          success: copied,
+          message: copied ? 'Copied to the clipboard.' : 'The browser refused to copy.',
+        })
+      );
+    });
+    node.appendChild(button);
+  }
+
+  return node;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Queue state under the Enqueue button                                       */
+/* ------------------------------------------------------------------------- */
+
+const QUEUE_POLL_ACTIVE_MS = 5 * 1000;
+const QUEUE_POLL_IDLE_MS = 30 * 1000;
+
+let queueStatus: QueueStatus | null = null;
+let queuePollTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** The Enqueue wrappers (one per tab) that carry the status line and buttons. */
+function queueControlRows() {
+  return Array.from(gradioApp().querySelectorAll<HTMLElement>('.agent-scheduler-has-controls'));
+}
+
+function describeQueue(status: QueueStatus) {
+  const count = status.total_pending_tasks;
+  if (status.paused) {
+    return count > 0 ? `Queue paused, ${count} waiting` : 'Queue paused';
+  }
+  if (status.running) {
+    // the running task is still counted as pending
+    return count > 1 ? `Queue running, ${count - 1} waiting` : 'Queue running';
+  }
+  return count > 0 ? `Queue: ${count} waiting` : 'Queue empty';
+}
+
+function renderQueueStatus() {
+  const status = queueStatus;
+  if (status == null) return;
+
+  queueControlRows().forEach(row => {
+    row.classList.toggle('queue-paused', status.paused);
+    row.classList.toggle('queue-running', status.running && !status.paused);
+
+    const label = row.querySelector<HTMLElement>('.agent-scheduler-queue-status');
+    if (label != null) {
+      label.textContent = describeQueue(status);
+      label.title = status.paused
+        ? 'Queued tasks wait until the queue is resumed.'
+        : 'Queued tasks run one after another.';
+    }
+  });
+}
+
+async function refreshQueueStatus() {
+  try {
+    const response = await fetch('/agent-scheduler/v1/queue/status');
+    if (response.ok) {
+      queueStatus = (await response.json()) as QueueStatus;
+      renderQueueStatus();
+    }
+  } catch {
+    // WebUI is restarting or gone; the last known state stays on screen
+  }
+  return queueStatus;
+}
+
+function scheduleQueuePoll() {
+  if (queuePollTimer != null) {
+    clearTimeout(queuePollTimer);
+    queuePollTimer = null;
+  }
+  // Nothing to keep current when there is no status line or nobody looks at it.
+  if (document.hidden || queueControlRows().length === 0) return;
+
+  const active =
+    queueStatus != null &&
+    (queueStatus.running || (queueStatus.total_pending_tasks > 0 && !queueStatus.paused));
+  queuePollTimer = setTimeout(
+    () => refreshQueueStatus().then(scheduleQueuePoll),
+    active ? QUEUE_POLL_ACTIVE_MS : QUEUE_POLL_IDLE_MS
+  );
+}
+
+function refreshQueueStatusSoon(delays: number[] = [0]) {
+  delays.forEach(delay => setTimeout(() => refreshQueueStatus().then(scheduleQueuePoll), delay));
+}
+
+function initQueueControls() {
+  const postAndNotify = (button: HTMLButtonElement, action: () => Promise<ResponseStatus>) => {
+    if (button.disabled) return;
+    button.disabled = true;
+    action()
+      .then(notify, () => notify({ success: false, message: 'WebUI did not answer.' }))
+      .then(() => {
+        button.disabled = false;
+        refreshQueueStatusSoon();
+      });
+  };
+
+  queueControlRows().forEach(row => {
+    const pause = row.querySelector<HTMLButtonElement>('.agent-scheduler-pause');
+    pause?.addEventListener('click', () => postAndNotify(pause, pendingStore.pauseQueue));
+
+    const resume = row.querySelector<HTMLButtonElement>('.agent-scheduler-resume');
+    resume?.addEventListener('click', () => postAndNotify(resume, pendingStore.resumeQueue));
+
+    const unload = row.querySelector<HTMLButtonElement>('.agent-scheduler-unload');
+    unload?.addEventListener('click', () =>
+      postAndNotify(unload, () =>
+        fetch('/agent-scheduler/v1/unload-models', { method: 'POST' }).then(r => r.json())
+      )
+    );
+  });
+
+  // The Task Queue tab pauses, resumes and reloads through this store.
+  pendingStore.subscribe((curr, prev) => {
+    if (
+      curr.paused !== prev.paused ||
+      curr.total_pending_tasks !== prev.total_pending_tasks ||
+      curr.current_task_id !== prev.current_task_id
+    ) {
+      refreshQueueStatusSoon();
+    }
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      scheduleQueuePoll(); // stops the timer
+    } else {
+      refreshQueueStatusSoon();
+    }
+  });
+
+  refreshQueueStatusSoon();
 }
 
 function showTaskProgress(task_id: string, type: string | undefined, callback: () => void) {
@@ -387,55 +584,56 @@ function initQueueHandler() {
     return setting_sd_model?.value ?? 'Current Checkpoint';
   };
 
-  const btnEnqueue = gradioApp().querySelector<HTMLButtonElement>('#txt2img_enqueue')!;
-  window.submit_enqueue = (...args) => {
-    // Deliberately NOT create_submit_args(): that helper strips the last 3-5
-    // values on the assumption that Gradio appended the output components'
-    // current values. This dependency declares no outputs, so there is nothing
-    // to strip -- and because the tail of the list is script arguments (often
-    // list-valued), the heuristic silently truncated real generation arguments
-    // depending on which extensions happened to be installed.
-    const res = Array.from(args);
-    res[0] = getUiCheckpoint(false);
-    res[1] = takeEnqueueOptions(false);
+  const makeSubmitEnqueue =
+    (isImg2Img: boolean, button: HTMLButtonElement | null) =>
+    (...args: any[]) => {
+      // Deliberately NOT create_submit_args(): that helper strips the last 3-5
+      // values on the assumption that Gradio appended the output components'
+      // current values. This dependency declares no outputs, so there is
+      // nothing to strip -- and because the tail of the list is script
+      // arguments (often list-valued), the heuristic silently truncated real
+      // generation arguments depending on which extensions happened to be
+      // installed. `img2img_selected_tab` is a real Gradio component in Forge
+      // Neo, so the img2img mode must not be injected over slot 2 either.
+      const res = Array.from(args);
+      res[0] = getUiCheckpoint(isImg2Img);
+      res[1] = agent_scheduler_take_options(isImg2Img);
 
-    if (btnEnqueue != null) {
-      btnEnqueue.innerText = 'Queued';
-      setTimeout(() => {
-        btnEnqueue.innerText = 'Enqueue';
-        if (!sharedStore.getState().uiAsTab) {
-          if (sharedStore.getState().selectedTab === 'pending') {
-            pendingStore.refresh();
+      if (button != null) {
+        // A task queued into a paused queue just sits there. Say so where the
+        // user is looking, with the state as last seen...
+        button.innerText = queueStatus?.paused === true ? 'Queued (paused)' : 'Queued';
+        setTimeout(() => {
+          button.innerText = 'Enqueue';
+          if (!sharedStore.getState().uiAsTab) {
+            if (sharedStore.getState().selectedTab === 'pending') {
+              pendingStore.refresh();
+            }
           }
-        }
-      }, 1000);
-    }
+        }, 1000);
+      }
 
-    return res;
-  };
+      // ...and, once the task is registered, with the state as it really is.
+      setTimeout(() => {
+        refreshQueueStatus().then(status => {
+          scheduleQueuePoll();
+          if (status?.paused === true) {
+            notifyWarning('Task queued, but the queue is paused. Resume it to run the task.');
+          }
+        });
+      }, 700);
+      refreshQueueStatusSoon([3000]);
+
+      return res;
+    };
+
+  const btnEnqueue = gradioApp().querySelector<HTMLButtonElement>('#txt2img_enqueue')!;
+  window.submit_enqueue = makeSubmitEnqueue(false, btnEnqueue);
 
   const btnImg2ImgEnqueue = gradioApp().querySelector<HTMLButtonElement>('#img2img_enqueue')!;
-  window.submit_enqueue_img2img = (...args) => {
-    // See submit_enqueue above. `img2img_selected_tab` is a real Gradio
-    // component in Forge Neo, so the mode must not be injected over slot 2.
-    const res = Array.from(args);
-    res[0] = getUiCheckpoint(true);
-    res[1] = takeEnqueueOptions(true);
+  window.submit_enqueue_img2img = makeSubmitEnqueue(true, btnImg2ImgEnqueue);
 
-    if (btnImg2ImgEnqueue != null) {
-      btnImg2ImgEnqueue.innerText = 'Queued';
-      setTimeout(() => {
-        btnImg2ImgEnqueue.innerText = 'Enqueue';
-        if (!sharedStore.getState().uiAsTab) {
-          if (sharedStore.getState().selectedTab === 'pending') {
-            pendingStore.refresh();
-          }
-        }
-      }, 1000);
-    }
-
-    return res;
-  };
+  initQueueControls();
 
   // detect queue button placement
   const interrogateCol = gradioApp().querySelector<HTMLDivElement>('.interrogate-col');
@@ -495,7 +693,7 @@ function initQueueHandler() {
   const queueWithTaskName = (img2img = false) => {
     const name = prompt('Enter task name');
     if (name == null) return;
-    setEnqueueOptions(img2img, { name });
+    agent_scheduler_set_options(img2img, { name });
     if (img2img) {
       btnImg2ImgEnqueue.click();
     } else {
@@ -503,7 +701,7 @@ function initQueueHandler() {
     }
   };
   const queueWithEveryCheckpoint = (img2img = false) => {
-    setEnqueueOptions(img2img, { allCheckpoints: true });
+    agent_scheduler_set_options(img2img, { allCheckpoints: true });
     if (img2img) {
       btnImg2ImgEnqueue.click();
     } else {
@@ -765,6 +963,9 @@ function initPendingTab() {
   const gridOptions: GridOptions<Task> = {
     ...sharedGridOptions,
     editType: 'fullRow',
+    rowClassRules: {
+      'task-row-running': ({ data }) => data?.status === 'running',
+    },
     defaultColDef: {
       ...sharedGridOptions.defaultColDef,
       editable: ({ data }) => data?.status === 'pending',
@@ -1004,6 +1205,9 @@ function initHistoryTab() {
     store.requeueFailedTasks().then(notify);
   });
 
+  const eGridDiv = gradioApp().querySelector<HTMLDivElement>(
+    '#agent_scheduler_history_tasks_grid'
+  )!;
   const resultTaskId = gradioApp().querySelector<HTMLTextAreaElement>(
     '#agent_scheduler_history_selected_task textarea'
   )!;
@@ -1029,10 +1233,53 @@ function initHistoryTab() {
     store.onFilterStatus(value?.toLowerCase() as TaskStatus | undefined);
   };
 
+  // Tasks that finished while this page was open stand out until looked at.
+  // "Was open" means: not in the first, unfiltered history load. Kept in
+  // memory only -- a reload starts clean, which is the point.
+  let knownIds: Set<string> | null = null;
+  let oldestKnown = 0;
+  const seenIds = new Set<string>();
+
+  const isUnread = (task: Task | undefined) =>
+    task != null &&
+    knownIds != null &&
+    !knownIds.has(task.id) &&
+    !seenIds.has(task.id) &&
+    task.created_at >= oldestKnown;
+
+  store.subscribe((curr, prev) => {
+    const filter = curr.status as string | undefined; // the dropdown also sends "all"
+    const filtered = filter != null && filter !== '' && filter !== 'all';
+    if (knownIds != null || curr.tasks === prev.tasks || filtered) return;
+
+    knownIds = new Set(curr.tasks.map(task => task.id));
+    // A full page means older tasks exist beyond it. One of those sliding into
+    // view after a delete is old news, not a new result.
+    if (curr.total > curr.tasks.length && curr.tasks.length > 0) {
+      oldestKnown = Math.min(...curr.tasks.map(task => task.created_at));
+    }
+  });
+
+  const markSeen = (id: string) => {
+    if (knownIds == null || knownIds.has(id) || seenIds.has(id)) return;
+
+    seenIds.add(id);
+    // one row element per pinned section; the class rule itself only runs
+    // again when the row data changes
+    eGridDiv
+      .querySelectorAll(`.ag-row[row-id="${CSS.escape(id)}"]`)
+      .forEach(row => row.classList.remove('task-row-unread'));
+  };
+
   // init grid
   const gridOptions: GridOptions<Task> = {
     ...sharedGridOptions,
     readOnlyEdit: true,
+    rowClassRules: {
+      'task-row-failed': ({ data }) => data?.status === 'failed',
+      'task-row-interrupted': ({ data }) => data?.status === 'interrupted',
+      'task-row-unread': ({ data }) => isUnread(data),
+    },
     defaultColDef: {
       ...sharedGridOptions.defaultColDef,
       sortable: true,
@@ -1069,6 +1316,7 @@ function initHistoryTab() {
             event.preventDefault();
           }
 
+          markSeen(data.id);
           const bookmarked = value === true;
           store.bookmarkTask(data.id, !bookmarked).then(res => {
             notify(res);
@@ -1174,8 +1422,13 @@ function initHistoryTab() {
         api.applyColumnState({ state: colState, applyOrder: true });
       }
     },
+    onRowClicked: ({ data }) => {
+      if (data != null) markSeen(data.id);
+    },
     onSelectionChanged: ({ api }) => {
       const [selected] = api.getSelectedRows();
+      if (selected == null) return;
+      markSeen(selected.id);
       resultTaskId.value = selected.id;
       resultTaskId.dispatchEvent(new Event('input', { bubbles: true }));
     },
@@ -1194,10 +1447,6 @@ function initHistoryTab() {
       });
     },
   };
-  const eGridDiv = gradioApp().querySelector<HTMLDivElement>(
-    '#agent_scheduler_history_tasks_grid'
-  )!;
-
   if (typeof eGridDiv.dataset.pageSize === 'string') {
     const pageSize = parseInt(eGridDiv.dataset.pageSize, 10);
 
