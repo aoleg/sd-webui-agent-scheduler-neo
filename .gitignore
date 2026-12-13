@@ -38,3 +38,6 @@ notification.mp3
 *.sqlite
 *.sqlite3
 /tests/
+
+# development plans stay local, never on GitHub
+PLAN*.md
