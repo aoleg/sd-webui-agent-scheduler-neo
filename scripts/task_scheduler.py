@@ -399,20 +399,18 @@ class Script(scripts.Script):
 
             task_name: Optional[str] = options.get("name") or None
 
-            if options.get("allCheckpoints") and not forge_compat.host.switches_checkpoints:
-                log.warning(
-                    f"[AgentScheduler] Queue with all checkpoints is not available on {forge_compat.host.label} yet; "
-                    "queueing one task on the current checkpoint"
-                )
-                checkpoints = expand_checkpoint_choice(args[0])
-            elif options.get("allCheckpoints"):
-                checkpoints = list(list_checkpoint_tiles())
+            if options.get("allCheckpoints"):
+                checkpoints = forge_compat.same_family_checkpoints(list(list_checkpoint_tiles()))
+                if not checkpoints:
+                    log.warning("[AgentScheduler] Queue with all checkpoints: no checkpoint to queue")
             else:
                 checkpoints = expand_checkpoint_choice(args[0])
 
-            # Forge's VAE / text-encoder selection is not part of the Generate
-            # inputs, so capture it now and replay it when the task runs.
+            # The VAE / text-encoder selection is not part of the Generate inputs,
+            # so capture it now and replay it when the task runs: Forge Neo's
+            # additional modules, reForge's role-file options.
             additional_modules = forge_compat.current_additional_modules() if forge_compat.is_forge else None
+            model_options = forge_compat.current_model_options()
 
             base_id = str(uuid4())
             queued = 0
@@ -425,6 +423,7 @@ class Script(scripts.Script):
                         *generate_args,
                         checkpoint=ckpt,
                         additional_modules=additional_modules,
+                        model_options=model_options,
                         task_name=task_name,
                         request=request,
                     )

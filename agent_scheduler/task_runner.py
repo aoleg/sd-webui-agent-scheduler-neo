@@ -66,6 +66,7 @@ class ParsedTaskArgs(BaseModel):
     checkpoint: Optional[str] = None
     vae: Optional[str] = None
     additional_modules: Optional[List[str]] = None
+    model_options: Optional[Dict[str, Any]] = None
     ui_params: Dict[str, Any] = {}
     script_layout: Dict[str, Any] = {}
 
@@ -156,6 +157,7 @@ class TaskRunner:
         *args,
         checkpoint: str = None,
         additional_modules: List[str] = None,
+        model_options: Dict[str, Any] = None,
         request: gr.Request = None,
     ):
         named_args, script_args = map_ui_task_args_list_to_named_args(list(args), is_img2img)
@@ -172,6 +174,8 @@ class TaskRunner:
                 "args": named_args,
                 "checkpoint": checkpoint,
                 "additional_modules": additional_modules,
+                # reForge's role files (text encoder, VAE, ...), replayed with the checkpoint
+                "model_options": model_options,
                 # steps / sampler / seed are script arguments on Forge Neo, not
                 # named ones; snapshot them so the task list can show them
                 # without unpickling every task's script args on each refresh.
@@ -291,6 +295,7 @@ class TaskRunner:
         checkpoint = parsed.get("checkpoint", None)
         vae = parsed.get("vae", None)
         additional_modules = parsed.get("additional_modules", None)
+        model_options = parsed.get("model_options", None)
         ui_params: Dict[str, Any] = parsed.get("ui_params", None) or {}
         script_layout: Dict[str, Any] = parsed.get("script_layout", None) or {}
         named_args: Dict[str, Any] = parsed["args"]
@@ -313,6 +318,7 @@ class TaskRunner:
             checkpoint=checkpoint,
             vae=vae,
             additional_modules=additional_modules,
+            model_options=model_options,
             ui_params=ui_params,
             script_layout=script_layout,
         )
@@ -328,6 +334,7 @@ class TaskRunner:
         *args,
         checkpoint: str = None,
         additional_modules: List[str] = None,
+        model_options: Dict[str, Any] = None,
         task_name: str = None,
         request: gr.Request = None,
     ):
@@ -336,6 +343,7 @@ class TaskRunner:
             *args,
             checkpoint=checkpoint,
             additional_modules=additional_modules,
+            model_options=model_options,
             request=request,
         )
 
@@ -584,7 +592,7 @@ class TaskRunner:
         self.__run_callbacks("task_finished", task_id, status=TaskStatus.DONE, result=result, **task_meta)
 
     def __apply_model_selection(self, task_args: ParsedTaskArgs) -> bool:
-        """Point Forge at the checkpoint/modules this task was queued with."""
+        """Point the host at the checkpoint and VAE / text-encoder selection this task was queued with."""
 
         if not task_args.is_ui:
             # API tasks keep using override_settings, handled by the API path.
@@ -596,7 +604,9 @@ class TaskRunner:
             # whatever is loaded and leave the VAE/TE selection alone too.
             return False
 
-        changed = forge_compat.apply_model_selection(checkpoint, task_args.additional_modules)
+        changed = forge_compat.apply_model_selection(
+            checkpoint, task_args.additional_modules, task_args.model_options
+        )
         if changed:
             log.info(f"[AgentScheduler] Model selection switched to {checkpoint or '(modules only)'}")
             if getattr(shared.opts, "queue_persist_model_selection", False):

@@ -191,10 +191,27 @@ def current_additional_modules() -> List[str]:
     return host.current_additional_modules()
 
 
-def apply_model_selection(checkpoint: Optional[str], additional_modules: Optional[List[str]] = None) -> bool:
+def current_model_options() -> Optional[Dict[str, Any]]:
+    """reForge's role-file options (text encoder, VAE, ...); None on the other hosts."""
+
+    return host.current_model_options()
+
+
+def same_family_checkpoints(checkpoints: List[str]) -> List[str]:
+    """What "Queue with all checkpoints" queues: on reForge, the current family's checkpoints."""
+
+    return host.same_family_checkpoints(checkpoints)
+
+
+def apply_model_selection(
+    checkpoint: Optional[str],
+    additional_modules: Optional[List[str]] = None,
+    model_options: Optional[Dict[str, Any]] = None,
+) -> bool:
     """
-    Point the host at ``checkpoint`` (+ optional VAE/TE modules) the same way the
-    UI does, and return whether anything actually changed.
+    Point the host at ``checkpoint`` (+ optional VAE/TE modules on Forge Neo, or
+    role-file options on reForge) the same way the UI does, and return whether
+    anything actually changed.
 
     This deliberately replaces the upstream ``override_settings`` approach.
     ``process_images`` restores overridden settings in a ``finally`` block,
@@ -206,7 +223,7 @@ def apply_model_selection(checkpoint: Optional[str], additional_modules: Optiona
     selected exactly like a manual switch would.
     """
 
-    return host.apply_model_selection(checkpoint, additional_modules)
+    return host.apply_model_selection(checkpoint, additional_modules, model_options)
 
 
 def persist_model_selection() -> None:

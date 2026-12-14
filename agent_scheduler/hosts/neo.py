@@ -15,7 +15,7 @@ Forge / Forge Neo (sd-webui-forge-classic).
 """
 
 import os
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from ..helpers import log
 from .base import Host
@@ -68,7 +68,13 @@ class NeoHost(Host):
 
         return resolved
 
-    def apply_model_selection(self, checkpoint: Optional[str], additional_modules: Optional[List[str]] = None) -> bool:
+    def apply_model_selection(
+        self,
+        checkpoint: Optional[str],
+        additional_modules: Optional[List[str]] = None,
+        model_options: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        # ``model_options`` are reForge's; a task queued there replays its checkpoint here.
         changed = False
         main_entry = self.main_entry
 

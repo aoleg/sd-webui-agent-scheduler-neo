@@ -34,9 +34,6 @@ class Host:
     is_forge = False
     """True on Forge / Forge Neo, whose model selection goes through ``main_entry``."""
 
-    switches_checkpoints = True
-    """Whether a queued task runs on the checkpoint it was queued with."""
-
     def __init__(self):
         self.main_thread = _import_main_thread()
 
@@ -60,12 +57,27 @@ class Host:
 
         return list(getattr(shared.opts, "forge_additional_modules", None) or [])
 
-    def apply_model_selection(self, checkpoint: Optional[str], additional_modules: Optional[List[str]] = None) -> bool:
+    def current_model_options(self) -> Optional[Dict[str, Any]]:
+        """The model options a task snapshots besides the checkpoint (None where the host has none)."""
+
+        return None
+
+    def apply_model_selection(
+        self,
+        checkpoint: Optional[str],
+        additional_modules: Optional[List[str]] = None,
+        model_options: Optional[Dict[str, Any]] = None,
+    ) -> bool:
         # A1111: the plain option assignment is enough, sd_models picks it up.
         if checkpoint and getattr(shared.opts, "sd_model_checkpoint", None) != checkpoint:
             shared.opts.set("sd_model_checkpoint", checkpoint)
             return True
         return False
+
+    def same_family_checkpoints(self, checkpoints: List[str]) -> List[str]:
+        """The checkpoints "Queue with all checkpoints" queues (all of them where the host has no families)."""
+
+        return checkpoints
 
     # ------------------------------------------------------------------ #
     # the main thread
