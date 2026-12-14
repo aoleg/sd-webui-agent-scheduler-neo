@@ -730,6 +730,20 @@ function initQueueHandler() {
   const enqueueButton = (isImg2Img: boolean) =>
     gradioApp().querySelector<HTMLButtonElement>(isImg2Img ? '#img2img_enqueue' : '#txt2img_enqueue');
 
+  // reForge, like A1111, has no component for the img2img mode: its own
+  // submit_img2img() writes the active mode tab into a placeholder. The mode
+  // travels with the options, and the server puts it where the placeholder is.
+  const withImg2ImgMode = (options: string, isImg2Img: boolean) => {
+    if (!isImg2Img || typeof get_tab_index !== 'function') return options;
+    try {
+      const parsed = JSON.parse(options || '{}');
+      parsed.img2imgMode = get_tab_index('mode_img2img');
+      return JSON.stringify(parsed);
+    } catch {
+      return options;
+    }
+  };
+
   const makeSubmitEnqueue =
     (isImg2Img: boolean) =>
     (...args: any[]) => {
@@ -744,7 +758,7 @@ function initQueueHandler() {
       // Neo, so the img2img mode must not be injected over slot 2 either.
       const res = Array.from(args);
       res[0] = getUiCheckpoint(isImg2Img);
-      res[1] = agent_scheduler_take_options(isImg2Img);
+      res[1] = withImg2ImgMode(agent_scheduler_take_options(isImg2Img), isImg2Img);
 
       if (button != null) {
         // A task queued into a paused queue just sits there. Say so where the

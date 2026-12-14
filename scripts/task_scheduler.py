@@ -94,6 +94,7 @@ class Script(scripts.Script):
         self.options_box = None
         self.submit_button = None
         self.bound = False
+        self.mode_from_page = False
         script_instances.append(self)
 
     def title(self):
@@ -345,6 +346,12 @@ class Script(scripts.Script):
         generate_inputs = list(fn_block.inputs)
         inputs = [self.checkpoint_dropdown, self.options_box] + generate_inputs
 
+        # reForge and A1111 have no component for the img2img mode: the slot is
+        # the same placeholder as the task id, and their submit_img2img() writes
+        # the active mode tab into it. The page script sends the mode with the
+        # options instead. Forge Neo has a real img2img_selected_tab there.
+        self.mode_from_page = self.is_img2img and len(generate_inputs) > 1 and generate_inputs[1] is generate_inputs[0]
+
         js_fn = "submit_enqueue_img2img" if self.is_img2img else "submit_enqueue"
         self.submit_button.click(
             fn=self.make_enqueue_fn(),
@@ -357,7 +364,8 @@ class Script(scripts.Script):
         self.bound = True
         log.info(
             f"[AgentScheduler] Enqueue button bound for {'img2img' if self.is_img2img else 'txt2img'} "
-            f"({len(generate_inputs)} generation inputs)"
+            f"({len(generate_inputs)} generation inputs"
+            f"{', img2img mode from the page' if self.mode_from_page else ''})"
         )
         return True
 
@@ -367,6 +375,7 @@ class Script(scripts.Script):
 
     def make_enqueue_fn(self):
         is_img2img = self.is_img2img
+        mode_from_page = getattr(self, "mode_from_page", False)
 
         def f(request: gr.Request, *args):
             """
@@ -384,6 +393,9 @@ class Script(scripts.Script):
 
             options = parse_enqueue_options(args[1])
             generate_args = args[2:]
+            if mode_from_page:
+                generate_args = list(generate_args)
+                generate_args[1] = int(options.get("img2imgMode") or 0)
 
             task_name: Optional[str] = options.get("name") or None
 
