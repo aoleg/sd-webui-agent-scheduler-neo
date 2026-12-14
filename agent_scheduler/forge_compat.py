@@ -1,56 +1,39 @@
 """
-Forge Neo (sd-webui-forge-classic) compatibility layer.
+The host layer: everything that differs between the WebUI forks the extension
+runs on, behind the functions the rest of the extension calls.
 
-Everything in this module exists because Forge Neo differs from A1111 in ways
-that silently corrupt the upstream Agent Scheduler behaviour:
+The host-specific answers live in ``agent_scheduler/hosts`` (Forge Neo, reForge,
+A1111); ``host`` is the one detected at import. What stays here is shared:
 
-* ``txt2img``/``img2img`` return **five** values (a video output was inserted at
-  index 1), so the upstream ``result[1]`` / ``result[2]`` indices point at the
-  wrong things.
-* Checkpoints are no longer switched through ``shared.opts.sd_model_checkpoint``
-  alone; Forge keeps its own ``model_data.forge_loading_parameters`` and needs
-  ``main_entry.refresh_model_loading_parameters()`` to be called.
-* ``create_override_settings_dict`` resolves names through
-  ``OptionInfo.infotext``.  On Forge Neo ``sd_model_checkpoint`` is tagged
-  ``"Model"`` and there is no ``"Model hash"`` and no ``"VAE"`` entry at all, so
-  the upstream ``"Model hash: <title>"`` override string is silently dropped.
-* Generation runs on the process main thread via ``modules_forge.main_thread``,
-  which keeps a strong reference to the last task's arguments *and* results.
-
-The helpers below degrade gracefully on plain A1111 so the extension keeps
-working there.
+* ``txt2img``/``img2img`` return four values on A1111 and reForge and **five**
+  on Forge Neo (a video output was inserted at index 1), so the result is read
+  by content, not by position.
+* The upstream ``override_settings`` checkpoint switch is replaced by the host's
+  own model selection, and the memory a finished task still holds is given back
+  before the next one starts.
 """
 
 import gc
 import html
 import json
-import os
 import re
-import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from modules import shared
 
 from .helpers import log
+from .hosts import detect
 
-try:
-    from modules_forge import main_entry as forge_main_entry
-except ImportError:  # plain A1111 / SD.Next
-    forge_main_entry = None
+host = detect()
+"""The WebUI fork this process runs on."""
 
-try:
-    from modules_forge import main_thread as forge_main_thread
-except ImportError:
-    forge_main_thread = None
+HOST = host.name
+"""``"neo"``, ``"reforge"`` or ``"a1111"``."""
 
-try:
-    from backend import memory_management as forge_memory
-except ImportError:
-    forge_memory = None
+is_forge = host.is_forge
+"""True when running on Forge / Forge Neo rather than stock A1111 or reForge."""
 
-
-is_forge = forge_main_entry is not None
-"""True when running on Forge / Forge Neo rather than stock A1111."""
+log.info(f"[AgentScheduler] Host: {host.label}")
 
 
 # --------------------------------------------------------------------------- #
@@ -110,14 +93,13 @@ def result_is_oom(result, log_html: str) -> bool:
 
     haystack = log_html or ""
 
-    if forge_main_thread is not None:
-        # Forge records the real exception here; ``wrap_gradio_call_no_job``
-        # replaces it with a generic message when re-raising.
-        last = getattr(forge_main_thread, "last_exception", None)
-        if last:
-            haystack += " " + str(last)
-            if last == "OOM":
-                return True
+    # Forge Neo records the real exception here; ``wrap_gradio_call_no_job``
+    # replaces it with a generic message when re-raising.
+    last = host.last_exception()
+    if last:
+        haystack += " " + str(last)
+        if last == "OOM":
+            return True
 
     if getattr(shared.state, "oom", False):
         return True
@@ -201,47 +183,13 @@ def current_checkpoint_title() -> Optional[str]:
 def current_additional_modules() -> List[str]:
     """Forge's VAE / text-encoder selection (empty list on A1111)."""
 
-    return list(getattr(shared.opts, "forge_additional_modules", None) or [])
-
-
-def _sanitize_modules(additional_modules: Optional[List[str]]) -> Optional[List[str]]:
-    """
-    Only hand a module list to Forge when we can actually resolve it.
-
-    ``main_entry.modules_change`` silently drops names it cannot find in
-    ``main_entry.module_list`` -- and that dict is only populated when a browser
-    loads the UI.  Passing an unresolvable list would therefore *clear* the
-    user's VAE / text-encoder selection instead of reproducing it.
-    """
-
-    if additional_modules is None:
-        return None
-
-    if not additional_modules:
-        return []
-
-    known = forge_main_entry.module_list
-    if not known:
-        try:
-            forge_main_entry.refresh_models()
-            known = forge_main_entry.module_list
-        except Exception as e:
-            log.debug(f"[AgentScheduler] Could not refresh module list: {e}")
-            return None
-
-    resolved = [m for m in additional_modules if os.path.basename(m) in known]
-    if len(resolved) != len(additional_modules):
-        missing = [os.path.basename(m) for m in additional_modules if os.path.basename(m) not in known]
-        log.warning(f"[AgentScheduler] VAE/TE module(s) not found, keeping current selection: {missing}")
-        return None
-
-    return resolved
+    return host.current_additional_modules()
 
 
 def apply_model_selection(checkpoint: Optional[str], additional_modules: Optional[List[str]] = None) -> bool:
     """
-    Point Forge at ``checkpoint`` (+ optional VAE/TE modules) the same way the
-    UI dropdown does, and return whether anything actually changed.
+    Point the host at ``checkpoint`` (+ optional VAE/TE modules) the same way the
+    UI does, and return whether anything actually changed.
 
     This deliberately replaces the upstream ``override_settings`` approach.
     ``process_images`` restores overridden settings in a ``finally`` block,
@@ -253,32 +201,7 @@ def apply_model_selection(checkpoint: Optional[str], additional_modules: Optiona
     selected exactly like a manual switch would.
     """
 
-    changed = False
-
-    if not is_forge:
-        # A1111: the plain option assignment is enough, sd_models picks it up.
-        if checkpoint and getattr(shared.opts, "sd_model_checkpoint", None) != checkpoint:
-            shared.opts.set("sd_model_checkpoint", checkpoint)
-            changed = True
-        return changed
-
-    try:
-        modules = _sanitize_modules(additional_modules)
-        if modules is not None:
-            changed |= bool(forge_main_entry.modules_change(modules, preset=None, save=False, refresh=False))
-
-        if checkpoint:
-            changed |= bool(
-                forge_main_entry.checkpoint_change(checkpoint, preset=None, save=False, refresh=False)
-            )
-
-        if changed:
-            forge_main_entry.refresh_model_loading_parameters()
-    except Exception as e:
-        log.error(f"[AgentScheduler] Failed to switch model selection: {e}")
-        return False
-
-    return changed
+    return host.apply_model_selection(checkpoint, additional_modules)
 
 
 def persist_model_selection() -> None:
@@ -293,44 +216,6 @@ def persist_model_selection() -> None:
 # --------------------------------------------------------------------------- #
 # Memory reclamation
 # --------------------------------------------------------------------------- #
-
-
-def _flush_main_thread_reference(timeout: float = 30.0) -> None:
-    """
-    ``modules_forge.main_thread.loop()`` keeps its ``task`` local bound after the
-    work is done, and that ``Task`` holds both the full argument list (init
-    images, ControlNet units, ...) and the result (every produced ``PIL.Image``).
-    The reference lives until the *next* generation replaces it, which for a
-    queue that has just gone idle means "for as long as the process runs".
-
-    Pushing a trivial task through the same loop rebinds that local to something
-    empty and lets the previous payload go.  It also resets
-    ``main_thread.last_exception``.
-
-    Deliberately not ``run_and_wait_result``: that waits forever, and this runs
-    on the queue worker.  Bounded wait, and the bookkeeping entry is always
-    reclaimed.
-    """
-
-    mt = forge_main_thread
-    if mt is None:
-        return
-
-    try:
-        task_id = mt.async_run(lambda: None)
-    except Exception as e:
-        log.debug(f"[AgentScheduler] main_thread flush skipped: {e}")
-        return
-
-    deadline = time.monotonic() + timeout
-    try:
-        with mt.condition:
-            while task_id not in mt.finished_tasks and time.monotonic() < deadline:
-                mt.condition.wait(timeout=0.5)
-            if mt.finished_tasks.pop(task_id, None) is None:
-                log.debug("[AgentScheduler] main_thread flush timed out")
-    except Exception as e:
-        log.debug(f"[AgentScheduler] main_thread flush failed: {e}")
 
 
 def _clear_live_preview_state() -> None:
@@ -374,16 +259,13 @@ def release_between_tasks(*, model_changed: bool = False, unload_models: bool = 
     """
 
     _clear_live_preview_state()
-    _flush_main_thread_reference()
+    host.flush_main_thread()
 
     if model_changed or unload_models:
         _clear_conditioning_cache()
 
-    if unload_models and forge_memory is not None:
-        try:
-            forge_memory.unload_all_models()
-        except Exception as e:
-            log.error(f"[AgentScheduler] unload_all_models failed: {e}")
+    if unload_models:
+        host.unload_between_tasks()
 
     gc.collect()
 
@@ -408,43 +290,6 @@ def generation_in_progress() -> bool:
 
     state = shared.state
     return bool(getattr(state, "job", "")) or (getattr(state, "job_count", 0) or 0) != 0
-
-
-def _run_on_main_thread(func, timeout: float) -> Tuple[bool, Optional[BaseException]]:
-    """
-    Run ``func`` where Forge runs every generation, and wait for it -- but not
-    forever.  Returns ``(finished, exception)``.  Off Forge there is no such
-    thread and ``func`` runs right here.
-    """
-
-    outcome: Dict[str, Any] = {"error": None}
-
-    def guarded():
-        try:
-            func()
-        except BaseException as e:  # reported to the caller, not to main_thread.last_exception
-            outcome["error"] = e
-
-    mt = forge_main_thread
-    if mt is None:
-        guarded()
-        return True, outcome["error"]
-
-    task_id = mt.async_run(guarded)
-    deadline = time.monotonic() + timeout
-    with mt.condition:
-        while task_id not in mt.finished_tasks and time.monotonic() < deadline:
-            mt.condition.wait(timeout=0.5)
-        finished = mt.finished_tasks.pop(task_id, None) is not None
-
-    return finished, outcome["error"]
-
-
-def _unload_all_models_now() -> None:
-    from modules import sd_models
-
-    # The same call as Settings > Actions > "Unload All Models": VRAM and RAM.
-    sd_models.unload_model_weights()
 
 
 def unload_models(timeout: float = 120.0) -> Tuple[bool, str]:
@@ -473,7 +318,7 @@ def unload_models(timeout: float = 120.0) -> Tuple[bool, str]:
         _clear_live_preview_state()
         _clear_conditioning_cache()
 
-        finished, error = _run_on_main_thread(_unload_all_models_now, timeout)
+        finished, error = host.run_on_main_thread(host.unload_all_models, timeout)
         if error is not None:
             log.error(f"[AgentScheduler] Unloading the models failed: {error}")
             return False, f"Unloading the models failed: {error}"
@@ -507,10 +352,7 @@ def vram_snapshot() -> Optional[Dict[str, float]]:
             "allocated": torch.cuda.memory_allocated() / mib,
             "reserved": torch.cuda.memory_reserved() / mib,
         }
-
-        if forge_memory is not None:
-            snapshot["free"] = forge_memory.get_free_memory(forge_memory.get_torch_device()) / mib
-            snapshot["models"] = float(len(forge_memory.current_loaded_models))
+        snapshot.update(host.memory_extras())
 
         return snapshot
     except Exception:
