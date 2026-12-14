@@ -1,5 +1,24 @@
 # Changelog
 
+## aoleg fork — reForge support
+
+The extension now runs on reForge (Panchovix's fork, Gradio 6, native ComfyUI backend) as well as Forge Neo, from one code base. Forge Neo behaves as before.
+
+### Added
+
+- **A host layer** (`agent_scheduler/hosts/`): Forge Neo, reForge and A1111 each have a class for how they switch models, run work on the main thread and free memory. `forge_compat.py` calls the detected one.
+- **reForge: txt2img and img2img tasks**, including Sketch, Inpaint, Inpaint sketch and Inpaint upload with their images and masks. The img2img mode comes from the page, since reForge has no component for it.
+- **reForge: Task Queue and Task History** on Gradio 6: tabs mounted lazily, grids set up when their tab first shows, the History gallery's image index read from the gallery.
+- **reForge: checkpoint and role-file switching.** A task stores the checkpoint, text encoder, VAE, audio VAE, latent upscaler, CLIP vision and audio encoder. They are set without their callbacks, and reForge loads them inside the generation.
+- **reForge: "Queue with all checkpoints" keeps the current model family.**
+- **reForge: unloading** through reForge's own `unload_model_weights` (VRAM only, models stay in RAM), and a VRAM log with free memory and the loaded-model count from `comfy.model_management`.
+- **reForge: layout.** The Compact prompt layout puts Enqueue beside the generate box. "Append to main UI" falls back to a tab with a log line.
+
+### Fixed
+
+- `POST /agent-scheduler/v1/unload-models` answered 500 on reForge; its main thread has no `condition`.
+- The Enqueue keyboard shortcut is read from the options, not from the Settings textbox, which reForge only builds when Settings is opened.
+
 ## aoleg fork — Compact layout, idle unload, queue controls
 
 Five things taken as ideas from `bluelovers/sd-webui-agent-scheduler` and written anew for this fork.

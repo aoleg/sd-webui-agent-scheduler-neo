@@ -9,7 +9,20 @@ The base is [sd-webui-agent-scheduler](https://github.com/ArtVentureX/sd-webui-a
 ## Compatibility
 
 - Forge Neo (`sd-webui-forge-classic`) 2.2x, Gradio 4.40
-- Also runs on A1111 and SD.Next; every Forge-specific path sits behind a feature check in `agent_scheduler/forge_compat.py`
+- reForge (Panchovix's `stable-diffusion-webui-reForge`, Gradio 6, native ComfyUI backend); see [On reForge](#on-reforge)
+- Also runs on A1111 and SD.Next; every host-specific path sits behind a feature check in `agent_scheduler/forge_compat.py` and `agent_scheduler/hosts/`
+
+## On reForge
+
+The same extension runs on reForge; it detects the host at start-up and logs `[AgentScheduler] Host: reForge`. txt2img and img2img tasks (img2img, Sketch, Inpaint, Inpaint sketch, Inpaint upload) queue, run and show in Task History as on Forge Neo. A few things work differently there:
+
+- **Model selection.** A task stores the checkpoint and reForge's role files: text encoder, VAE, audio VAE, latent upscaler, CLIP vision and audio encoder. When the task runs, these are written to the settings without their callbacks, and reForge loads what changed when the generation starts, on its own main thread. This works in both checkpoint load modes and with more than one checkpoint kept loaded. Dtypes, devices and attention settings are machine settings and are not stored with a task.
+- **Queue with all checkpoints** queues only the checkpoints of the current model family (SDXL, SD 1.5, Anima, Krea2, ...). The captured steps, CFG, sampler and family controls belong to that family. Picking a folder in the Enqueue checkpoint list still queues everything in it.
+- **Unloading** (the ⏏ button, the idle timer, "Unload all models between queued tasks") frees VRAM only. reForge keeps the models in RAM, as its own "Unload SD checkpoint to RAM" does, so the next generation does not read them from disk again.
+- **VRAM log.** torch's allocated / reserved figures stay near zero on reForge, because its dynamic VRAM sits outside torch's caching allocator. Watch the log's `free` value and `loaded models`, or `nvidia-smi`.
+- **Layout.** With reForge's "Compact prompt layout", Enqueue goes under the generate box, outside it, where Interrupt and Skip do not cover it. "Append to main UI" is not supported; the queue is a tab, and a log line says so.
+- **Not covered.** The Video and Audio tabs have no Enqueue button. Queueing through the API (`/agent-scheduler/v1/queue/txt2img`, `/img2img`) has not been checked on reForge yet.
+- **Install.** `install.py` installs SQLAlchemy into reForge's venv on the first start, as on Forge Neo.
 
 ## What was wrong, and what changed
 

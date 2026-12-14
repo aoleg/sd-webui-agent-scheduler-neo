@@ -49,6 +49,35 @@ ui_placement_append_to_main = "Append to main UI"
 placement_under_generate = "Under Generate button"
 placement_between_prompt_and_generate = "Between Prompt and Generate button"
 
+
+def append_to_main_ui() -> bool:
+    """
+    "Append to main UI" is set and the host supports it.
+
+    reForge (D9): the mode builds the queue UI after ``launch()``, and Gradio 6
+    serves the config it snapshotted at launch, so the late blocks never reach
+    the page. The queue goes into a tab there.
+    """
+
+    if getattr(shared.opts, "queue_ui_placement", "") != ui_placement_append_to_main:
+        return False
+    return forge_compat.host.name != "reforge"
+
+
+def compact_layout() -> bool:
+    """
+    The prompts sit in the Generate tab and the generate box at the top of the
+    results column, where Interrupt and Skip are laid over it.
+
+    Forge Neo: Settings > UI Alternatives > Prompt Layout = Compact. reForge:
+    A1111's "Compact prompt layout", which renders the box the same way, so the
+    Enqueue row goes beside it there too (D10). A1111 itself keeps its own path.
+    """
+
+    if getattr(shared.opts, "prompt_box_style", None) == "Compact":
+        return True
+    return forge_compat.host.name == "reforge" and bool(getattr(shared.opts, "compact_prompt_box", False))
+
 completion_action_choices = ["Do nothing", "Shut down", "Restart", "Sleep", "Hibernate", "Stop webui"]
 
 task_filter_choices = ["All", "Bookmarked", "Done", "Failed", "Interrupted"]
@@ -120,16 +149,17 @@ class Script(scripts.Script):
             getattr(shared.opts, "queue_button_placement", placement_under_generate) == placement_under_generate
         )
 
-        if getattr(shared.opts, "prompt_box_style", None) == "Compact":
-            # Forge Neo, Settings > UI Alternatives > Prompt Layout = Compact. The prompts move
+        if compact_layout():
+            # Forge Neo, Settings > UI Alternatives > Prompt Layout = Compact, and
+            # reForge's Compact prompt layout. The prompts move
             # into the Generate tab and the generate box is built unrendered,
             # then rendered at the top of the results column. There is no
             # toprow and no actions column to mount into, so the classic paths
             # below never match and the tab ended up without an Enqueue button.
             #
-            # The wrapper goes *beside* the generate box, not into it: Forge
-            # lays Interrupt and Skip out as absolute overlays that cover the
-            # whole box, Enqueue included.
+            # The wrapper goes *beside* the generate box, not into it: Forge and
+            # reForge lay Interrupt and Skip out as absolute overlays that cover
+            # the whole box, Enqueue included.
             if under_generate:
                 if elem_id in (f"{tab}_results_panel", f"{tab}_gallery"):
                     self.mount_enqueue_row(component, f"{tab}_results", before=f"{tab}_results_panel")
@@ -1099,7 +1129,7 @@ def on_app_started(block: gr.Blocks, app):
     regsiter_apis(app, task_runner)
     task_runner.on_task_cleared(lambda: remove_old_tasks())
 
-    if getattr(shared.opts, "queue_ui_placement", "") == ui_placement_append_to_main and block:
+    if append_to_main_ui() and block:
         # In this mode the queue UI -- and with it the binding pass -- can only
         # be built after launch(), which has already snapshotted the config that
         # /config serves. One browser reload is unavoidable here; "As a tab"
@@ -1127,7 +1157,9 @@ def on_app_started(block: gr.Blocks, app):
     task_runner.execute_pending_tasks_threading()
 
 
-if getattr(shared.opts, "queue_ui_placement", "") != ui_placement_append_to_main:
+if not append_to_main_ui():
+    if getattr(shared.opts, "queue_ui_placement", "") == ui_placement_append_to_main:
+        log.info(f'[AgentScheduler] "{ui_placement_append_to_main}" is not supported on reForge, the queue is a tab')
     script_callbacks.on_ui_tabs(on_ui_tab)
 
 script_callbacks.on_ui_settings(on_ui_settings)
