@@ -34,6 +34,9 @@ class Host:
     is_forge = False
     """True on Forge / Forge Neo, whose model selection goes through ``main_entry``."""
 
+    switches_checkpoints = True
+    """Whether a queued task runs on the checkpoint it was queued with."""
+
     def __init__(self):
         self.main_thread = _import_main_thread()
 

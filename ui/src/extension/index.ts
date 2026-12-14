@@ -499,18 +499,50 @@ function initQueueControls() {
       });
   };
 
-  queueControlRows().forEach(row => {
-    const pause = row.querySelector<HTMLButtonElement>('.agent-scheduler-pause');
-    pause?.addEventListener('click', () => postAndNotify(pause, pendingStore.pauseQueue));
+  // One listener for every row, so that a row which mounts later (img2img on
+  // reForge) works too.
+  gradioApp().addEventListener('click', e => {
+    const target = e.target as Element | null;
+    const row = target?.closest?.('.agent-scheduler-has-controls');
+    if (row == null) return;
 
-    const resume = row.querySelector<HTMLButtonElement>('.agent-scheduler-resume');
-    resume?.addEventListener('click', () => postAndNotify(resume, pendingStore.resumeQueue));
-
-    const unload = row.querySelector<HTMLButtonElement>('.agent-scheduler-unload');
-    unload?.addEventListener('click', () =>
+    const pause = target!.closest<HTMLButtonElement>('.agent-scheduler-pause');
+    if (pause != null) {
+      postAndNotify(pause, pendingStore.pauseQueue);
+      return;
+    }
+    const resume = target!.closest<HTMLButtonElement>('.agent-scheduler-resume');
+    if (resume != null) {
+      postAndNotify(resume, pendingStore.resumeQueue);
+      return;
+    }
+    const unload = target!.closest<HTMLButtonElement>('.agent-scheduler-unload');
+    if (unload != null) {
       postAndNotify(unload, () =>
         fetch('/agent-scheduler/v1/unload-models', { method: 'POST' }).then(r => r.json())
-      )
+      );
+    }
+  });
+
+  // The WebUI's tooltip code can put a button's own title back after a row
+  // mounts (reForge), so the queue state goes into the title on hover too.
+  gradioApp().addEventListener('mouseover', e => {
+    const target = e.target as Element | null;
+    if (target?.closest?.('.agent-scheduler-pause, .agent-scheduler-resume') != null) {
+      renderQueueStatus();
+    }
+  });
+
+  // Show the last known state in a row as soon as its parts mount (img2img on
+  // reForge; Gradio 6 mounts the row before its children). Each part can be
+  // switched off in the settings, so each is waited for on its own.
+  ['txt2img', 'img2img'].forEach(tab => {
+    ['_enqueue_status .agent-scheduler-queue-status', '_enqueue_pause', '_enqueue_resume', '_enqueue_unload'].forEach(
+      suffix =>
+        whenMounted(`#${tab}${suffix}`, () => {
+          renderQueueStatus();
+          scheduleQueuePoll();
+        })
     );
   });
 
@@ -654,20 +686,24 @@ function isShown(selector: string) {
 
 function initQueueHandler() {
   const getUiCheckpoint = (is_img2img: boolean) => {
-    const enqueue_wrapper_model = gradioApp().querySelector<HTMLInputElement>(
-      `#${is_img2img ? 'img2img_enqueue_wrapper' : 'txt2img_enqueue_wrapper'} input`
+    // The dropdown itself, not the wrapper's first input: its row is hidden by
+    // default, and Gradio 6 leaves a hidden row out of the DOM, so reForge has
+    // no such input and the next one in the wrapper would be the options box.
+    const enqueue_checkpoint = gradioApp().querySelector<HTMLInputElement>(
+      `#${is_img2img ? 'img2img_enqueue_checkpoint' : 'txt2img_enqueue_checkpoint'} input`
     );
-    if (enqueue_wrapper_model != null) {
-      const checkpoint = enqueue_wrapper_model.value;
+    if (enqueue_checkpoint != null) {
+      const checkpoint = enqueue_checkpoint.value;
       if (checkpoint === 'Runtime Checkpoint' || checkpoint !== 'Current Checkpoint') {
         return checkpoint;
       }
     }
 
+    // "Current Checkpoint": the one selected in the UI, else the server's
     const setting_sd_model = gradioApp().querySelector<HTMLInputElement>(
       '#setting_sd_model_checkpoint input'
     );
-    return setting_sd_model?.value ?? 'Current Checkpoint';
+    return setting_sd_model?.value || 'Current Checkpoint';
   };
 
   const enqueueButton = (isImg2Img: boolean) =>
@@ -1562,6 +1598,14 @@ onUiLoaded(function initAgentScheduler() {
   if (agentSchedulerInitialized) return;
   agentSchedulerInitialized = true;
   initTabChangeHandler();
-  whenAllMounted(PENDING_TAB_ELEMENTS, initPendingTab);
-  whenAllMounted(HISTORY_TAB_ELEMENTS, initHistoryTab);
+  // On reForge a grid mounts in a tab that is already shown, which the style
+  // observer of initTabChangeHandler never sees change: load it now.
+  whenAllMounted(PENDING_TAB_ELEMENTS, () => {
+    initPendingTab();
+    if (isShown('#agent_scheduler_pending_tasks_tab')) pendingStore.refresh();
+  });
+  whenAllMounted(HISTORY_TAB_ELEMENTS, () => {
+    initHistoryTab();
+    if (isShown('#agent_scheduler_history_tab')) historyStore.refresh();
+  });
 });

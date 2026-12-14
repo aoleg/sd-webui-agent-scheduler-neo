@@ -176,7 +176,12 @@ def resolve_checkpoint(name: Optional[str]) -> Optional[str]:
 def current_checkpoint_title() -> Optional[str]:
     from modules import sd_models
 
-    info = sd_models.select_checkpoint()
+    try:
+        info = sd_models.select_checkpoint()
+    except FileNotFoundError:
+        # A1111 and reForge raise when there is no checkpoint at all; Forge
+        # Neo returns None. Either way the task runs on whatever is loaded.
+        return None
     return info.title if info is not None else None
 
 

@@ -1,8 +1,9 @@
 """
 reForge (Panchovix, Gradio 6, native ComfyUI backend).
 
-Model selection and memory keep the A1111 behaviour of ``Host`` for now; the
-reForge specifics come phase by phase (see PLAN-reforge.md):
+Queued tasks do not switch checkpoints yet (``switches_checkpoints``), and
+memory keeps the A1111 behaviour of ``Host``; the reForge specifics come phase
+by phase (see PLAN-reforge.md):
 
 * ``process_images`` reconciles the loaded model with the checkpoint, text
   encoder and VAE options at every generation, so a queued task switches models
@@ -18,7 +19,9 @@ or ``last_exception``. Its loop already drops its reference to the last task
 """
 
 import time
-from typing import Any, Dict, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from modules import shared
 
 from ..helpers import log
 from .base import Host
@@ -27,6 +30,7 @@ from .base import Host
 class ReForgeHost(Host):
     name = "reforge"
     label = "reForge"
+    switches_checkpoints = False
 
     def __init__(self):
         super().__init__()
@@ -35,6 +39,18 @@ class ReForgeHost(Host):
 
     def last_exception(self) -> Optional[str]:
         return None
+
+    def apply_model_selection(self, checkpoint: Optional[str], additional_modules: Optional[List[str]] = None) -> bool:
+        # Until phase 5, a queued task runs on the checkpoint that is selected
+        # when it starts. ``opts.set`` with its callbacks would load the model
+        # right here, on the scheduler's thread, outside reForge's main thread.
+        current = getattr(shared.opts, "sd_model_checkpoint", None)
+        if checkpoint and checkpoint != current:
+            log.warning(
+                f"[AgentScheduler] Task was queued for {checkpoint!r}; it runs on {current!r}, "
+                "since queued tasks do not switch checkpoints on reForge yet"
+            )
+        return False
 
     def _reclaim_abandoned(self) -> None:
         mt = self.main_thread

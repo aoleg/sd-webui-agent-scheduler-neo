@@ -387,7 +387,13 @@ class Script(scripts.Script):
 
             task_name: Optional[str] = options.get("name") or None
 
-            if options.get("allCheckpoints"):
+            if options.get("allCheckpoints") and not forge_compat.host.switches_checkpoints:
+                log.warning(
+                    f"[AgentScheduler] Queue with all checkpoints is not available on {forge_compat.host.label} yet; "
+                    "queueing one task on the current checkpoint"
+                )
+                checkpoints = expand_checkpoint_choice(args[0])
+            elif options.get("allCheckpoints"):
                 checkpoints = list(list_checkpoint_tiles())
             else:
                 checkpoints = expand_checkpoint_choice(args[0])
