@@ -1,8 +1,10 @@
 # Changelog
 
-## aoleg fork — reForge support
+## aoleg fork — reForge support (2026-12-14)
 
 The extension now runs on reForge (Panchovix's fork, Gradio 6, native ComfyUI backend) as well as Forge Neo, from one code base. Forge Neo behaves as before.
+
+Tested on the GPU with Forge Neo `neo-2.34` (Gradio 4.40) and reForge `f1.0.0v2-v1.10.1RC-v2.0.0-127-g86047729` (Gradio 6.33), SDXL checkpoints: txt2img with and without Hires. fix, img2img, a checkpoint switch between queued tasks, an API task with a callback, Pause / Resume, unload, Task History. A queued task gives the same image, pixel for pixel, as the host's own Generate button with the same settings. On reForge also: Sketch and Inpaint tasks, an Anima checkpoint with its text encoder, VAE and text-encoder switches, and unloading between tasks.
 
 ### Added
 
@@ -21,6 +23,17 @@ The extension now runs on reForge (Panchovix's fork, Gradio 6, native ComfyUI ba
 - The Enqueue keyboard shortcut is read from the options, not from the Settings textbox, which reForge only builds when Settings is opened.
 - **A failed API task stopped the queue** (all hosts). The WebUI API starts its job under its own task id and finishes it only when the generation succeeds, so after a failure `progress.current_task` stayed set and the runner waited for it forever. API tasks now run under the queue's task id (`force_task_id`), which the runner clears.
 - **`callback_url` was never called for a failed or interrupted task** (all hosts): the callback read the images of a result that does not exist. It now sends the status with no files.
+- **An API task with a `callback_url` jumped ahead of the queue** (all hosts). Saving the callback URL rewrote the task with `bookmarked` NULL, and the queue sorts by `bookmarked` first, where SQLite puts NULL before False. Such tasks also escaped "Auto delete queue history". A new task is now saved unbookmarked, and NULL counts as not bookmarked, also for rows already stored.
+
+### Known limitations
+
+- reForge's Video and Audio tabs have no Enqueue button, and the API queues only txt2img and img2img.
+- "Append to main UI" is not supported on reForge; the queue is a tab there.
+- On reForge, unloading frees VRAM only; reForge keeps the models in RAM.
+- On reForge, "Queue with all checkpoints" queues only the current model family.
+- API role-file overrides on reForge take the labels of reForge's settings (`"sd_text_encoder": "TE: qwen_3_600m"`), not file names.
+- Not tested on the GPU: Krea2 and other native families besides Anima, the model family fields of an API request in a real generation, `vae` on an API task, and "Save the checkpoint chosen by a queued task to config.json" on reForge.
+- A1111 and SD.Next are kept working on a best-effort basis and were not tested for this release.
 
 ## aoleg fork — Compact layout, idle unload, queue controls
 

@@ -8,8 +8,8 @@ The base is [sd-webui-agent-scheduler](https://github.com/ArtVentureX/sd-webui-a
 
 ## Compatibility
 
-- Forge Neo (`sd-webui-forge-classic`) 2.2x, Gradio 4.40
-- reForge (Panchovix's `stable-diffusion-webui-reForge`, Gradio 6, native ComfyUI backend); see [On reForge](#on-reforge)
+- Forge Neo (`sd-webui-forge-classic`) 2.2x to 2.34, Gradio 4.40
+- reForge (Panchovix's `stable-diffusion-webui-reForge`, Gradio 6.33, native ComfyUI backend), tested at `f1.0.0v2-v1.10.1RC-v2.0.0-127-g86047729`; see [On reForge](#on-reforge)
 - Also runs on A1111 and SD.Next; every host-specific path sits behind a feature check in `agent_scheduler/forge_compat.py` and `agent_scheduler/hosts/`
 
 ## On reForge

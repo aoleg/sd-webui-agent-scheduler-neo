@@ -60,6 +60,11 @@ class Task(TaskModel):
 
     def __init__(self, **kwargs):
         priority = kwargs.pop("priority", int(datetime.now(timezone.utc).timestamp() * 1000))
+        # A new task is not bookmarked. Left None, update_task() wrote NULL over the
+        # column default, and NULL sorts before False: an API task with a callback
+        # URL (saved twice) jumped ahead of the whole queue.
+        if kwargs.get("bookmarked") is None:
+            kwargs["bookmarked"] = False
         super().__init__(priority=priority, **kwargs)
 
     @staticmethod
@@ -220,7 +225,8 @@ class TaskManager(BaseTableManager):
             if bookmarked == True:
                 query = query.filter(TaskTable.bookmarked == bookmarked)
             else:
-                query = query.order_by(TaskTable.bookmarked.asc())
+                # NULL is "not bookmarked" (rows written before the fix in Task.__init__)
+                query = query.order_by(func.coalesce(TaskTable.bookmarked, False).asc())
 
             query = query.order_by(TaskTable.priority.asc() if order == "asc" else TaskTable.priority.desc())
 
@@ -348,7 +354,7 @@ class TaskManager(BaseTableManager):
     ):
         session = Session(self.engine)
         try:
-            query = session.query(TaskTable).filter(TaskTable.bookmarked == False)
+            query = session.query(TaskTable).filter(func.coalesce(TaskTable.bookmarked, False) == False)
 
             if before:
                 query = query.filter(TaskTable.created_at < before)
