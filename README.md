@@ -138,6 +138,12 @@ The buttons and the status line have one setting each. The buttons take no heigh
 - `POST /agent-scheduler/v1/unload-models` unloads all models and answers `{"success": ..., "message": ...}`. It refuses while a generation is running.
 - A task queued with `callback_url` calls back when it fails or is interrupted too, with its `status` and no files. It used to call back only when it was done.
 
+## Security
+
+- The extension's routes refuse browser requests from other sites, so a web page cannot queue, clear or import tasks on your WebUI. A browser-based tool on another origin that calls the API needs that origin in `--cors-allow-origins`. Scripts and API clients send no `Origin` and are not affected.
+- With `--api-auth`, every route asks for the credentials.
+- **Import** accepts only plain data in a task's script arguments (lists, dicts, strings, numbers, numpy arrays, PIL images, enum members, ControlNet units). Even so, import queue files only from people you trust: a task can still name any checkpoint, prompt or output setting.
+
 ## Installation
 
 Clone into `extensions/`:

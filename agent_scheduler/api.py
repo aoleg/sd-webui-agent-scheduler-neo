@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from collections import defaultdict
 from gradio.routes import App
 from PIL import Image
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.exceptions import HTTPException
@@ -27,6 +27,7 @@ def _model_to_dict(model):
 from modules import shared, progress, sd_models, sd_samplers
 
 from . import forge_compat, idle_unload
+from .security import cross_site_reason, sanitize_script_params
 from .db import Task, TaskStatus, task_manager
 from .models import (
     Txt2ImgApiTaskArgs,
@@ -134,17 +135,31 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
 
         deps = [Depends(auth)]
 
+    def same_site_only(request: Request):
+        # Issue #1: a web page could call these routes on a WebUI that listens
+        # on 127.0.0.1 (a POST with a body and no Content-Type needs no CORS
+        # preflight). The page's own requests are same-origin; scripts send no
+        # Origin; origins allowed by --cors-allow-origins(-regex) pass.
+        allowed = (getattr(shared.cmd_opts, "cors_allow_origins", None) or "").split(",")
+        reason = cross_site_reason(request.headers, allowed, getattr(shared.cmd_opts, "cors_allow_origins_regex", None))
+        if reason is not None:
+            log.warning(f"[AgentScheduler] Refused {request.method} {request.url.path}: {reason}")
+            raise HTTPException(status_code=403, detail=f"Cross-site request refused: {reason}")
+
+    # Every route: the cross-site check, then --api-auth when it is set.
+    guard = [Depends(same_site_only)] + (deps or [])
+
     log.info("[AgentScheduler] Registering APIs")
 
-    @app.get("/agent-scheduler/v1/samplers", response_model=List[str])
+    @app.get("/agent-scheduler/v1/samplers", response_model=List[str], dependencies=guard)
     def get_samplers():
         return [sampler[0] for sampler in sd_samplers.all_samplers]
 
-    @app.get("/agent-scheduler/v1/sd-models", response_model=List[str])
+    @app.get("/agent-scheduler/v1/sd-models", response_model=List[str], dependencies=guard)
     def get_sd_models():
         return [x.title for x in sd_models.checkpoints_list.values()]
 
-    @app.post("/agent-scheduler/v1/queue/txt2img", response_model=QueueTaskResponse, dependencies=deps)
+    @app.post("/agent-scheduler/v1/queue/txt2img", response_model=QueueTaskResponse, dependencies=guard)
     def queue_txt2img(body: Txt2ImgApiTaskArgs):
         task_id = str(uuid4())
         args = _model_to_dict(body)
@@ -167,7 +182,7 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
 
         return QueueTaskResponse(task_id=task_id)
 
-    @app.post("/agent-scheduler/v1/queue/img2img", response_model=QueueTaskResponse, dependencies=deps)
+    @app.post("/agent-scheduler/v1/queue/img2img", response_model=QueueTaskResponse, dependencies=guard)
     def queue_img2img(body: Img2ImgApiTaskArgs):
         task_id = str(uuid4())
         args = _model_to_dict(body)
@@ -217,7 +232,7 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
                 named_args.pop(keys[0], None)
         return named_args
 
-    @app.get("/agent-scheduler/v1/queue", response_model=QueueStatusResponse, dependencies=deps)
+    @app.get("/agent-scheduler/v1/queue", response_model=QueueStatusResponse, dependencies=guard)
     def queue_status_api(limit: int = 20, offset: int = 0):
         current_task_id = progress.current_task
         total_pending_tasks = task_manager.count_tasks(status="pending")
@@ -242,7 +257,7 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
             paused=TaskRunner.instance.paused,
         )
 
-    @app.get("/agent-scheduler/v1/export")
+    @app.get("/agent-scheduler/v1/export", dependencies=guard)
     def export_queue(limit: int = 1000, offset: int = 0):
         pending_tasks = task_manager.get_tasks(status=TaskStatus.PENDING, limit=limit, offset=offset)
         pending_tasks = [Task.from_table(t).to_json() for t in pending_tasks]
@@ -251,31 +266,52 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
     class StringRequestBody(BaseModel):
         content: str
 
-    @app.post("/agent-scheduler/v1/import")
+    @app.post("/agent-scheduler/v1/import", dependencies=guard)
     def import_queue(queue: StringRequestBody):
         try:
             objList = json.loads(queue.content)
-            taskList: List[Task] = []
-            for obj in objList:
+            if not isinstance(objList, list):
+                raise ValueError("the file is not a list of tasks")
+        except Exception as e:
+            log.error(f"[AgentScheduler] Queue import failed: {e}")
+            return {"success": False, "message": "Import failed: the file is not an exported queue"}
+
+        taskList: List[Task] = []
+        skipped: List[str] = []
+        for i, obj in enumerate(objList):
+            label = str(obj.get("name") or obj.get("id") or f"#{i + 1}") if isinstance(obj, dict) else f"#{i + 1}"
+            try:
+                if not isinstance(obj, dict):
+                    raise ValueError("not a task")
                 if "id" not in obj or not obj["id"] or obj["id"] == "":
                     obj["id"] = str(uuid4())
                 obj["result"] = None
                 obj["status"] = TaskStatus.PENDING
                 task = Task.from_json(obj)
+                # Issue #1: never unpickle foreign data as is. Only plain data
+                # survives, re-saved, so the runner reads nothing it did not build.
+                task.script_params = sanitize_script_params(task.script_params)
                 taskList.append(task)
+            except Exception as e:  # UnsafeScriptArgs, or a malformed task
+                log.warning(f"[AgentScheduler] Import skipped task {label}: {e}")
+                skipped.append(f"{label}: {e}")
 
-            for task in taskList:
-                exists = task_manager.get_task(task.id)
-                if exists:
-                    task_manager.update_task(task)
-                else:
-                    task_manager.add_task(task)
-            return {"success": True, "message": "Queue imported"}
-        except Exception as e:
-            print(e)
-            return {"success": False, "message": "Import Failed"}
+        for task in taskList:
+            exists = task_manager.get_task(task.id)
+            if exists:
+                task_manager.update_task(task)
+            else:
+                task_manager.add_task(task)
 
-    @app.get("/agent-scheduler/v1/history", response_model=HistoryResponse, dependencies=deps)
+        if skipped:
+            return {
+                "success": False,
+                "message": f"Imported {len(taskList)} task(s), skipped {len(skipped)}: " + "; ".join(skipped[:3])
+                + (" ..." if len(skipped) > 3 else ""),
+            }
+        return {"success": True, "message": f"Queue imported ({len(taskList)} task(s))"}
+
+    @app.get("/agent-scheduler/v1/history", response_model=HistoryResponse, dependencies=guard)
     def history_api(status: str = None, limit: int = 20, offset: int = 0):
         bookmarked = True if status == "bookmarked" else None
         if not status or status == "all" or bookmarked:
@@ -305,7 +341,7 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
             tasks=parsed_tasks,
         )
 
-    @app.get("/agent-scheduler/v1/task/{id}", dependencies=deps)
+    @app.get("/agent-scheduler/v1/task/{id}", dependencies=guard)
     def get_task(id: str):
         task = task_manager.get_task(id)
         if task is None:
@@ -321,7 +357,7 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
 
         return {"success": True, "data": TaskModel(**task_data)}
 
-    @app.get("/agent-scheduler/v1/task/{id}/position", dependencies=deps)
+    @app.get("/agent-scheduler/v1/task/{id}/position", dependencies=guard)
     def get_task_position(id: str):
         task = task_manager.get_task(id)
         if task is None:
@@ -330,7 +366,7 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
         position = None if task.status != TaskStatus.PENDING else task_manager.get_task_position(id)
         return {"success": True, "data": {"status": task.status, "position": position}}
 
-    @app.put("/agent-scheduler/v1/task/{id}", dependencies=deps)
+    @app.put("/agent-scheduler/v1/task/{id}", dependencies=guard)
     def update_task(id: str, body: UpdateTaskArgs):
         task = task_manager.get_task(id)
         if task is None:
@@ -382,8 +418,8 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
 
         return {"success": True, "message": "Task updated."}
 
-    @app.post("/agent-scheduler/v1/run/{id}", dependencies=deps, deprecated=True)
-    @app.post("/agent-scheduler/v1/task/{id}/run", dependencies=deps)
+    @app.post("/agent-scheduler/v1/run/{id}", dependencies=guard, deprecated=True)
+    @app.post("/agent-scheduler/v1/task/{id}/run", dependencies=guard)
     def run_task(id: str):
         if progress.current_task == id:
             return {"success": False, "message": "Task is running"}
@@ -399,8 +435,8 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
 
         return {"success": True, "message": "Task is executing"}
 
-    @app.post("/agent-scheduler/v1/requeue/{id}", dependencies=deps, deprecated=True)
-    @app.post("/agent-scheduler/v1/task/{id}/requeue", dependencies=deps)
+    @app.post("/agent-scheduler/v1/requeue/{id}", dependencies=guard, deprecated=True)
+    @app.post("/agent-scheduler/v1/task/{id}/requeue", dependencies=guard)
     def requeue_task(id: str):
         task = task_manager.get_task(id)
         if task is None:
@@ -416,7 +452,7 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
 
         return {"success": True, "message": "Task requeued"}
 
-    @app.post("/agent-scheduler/v1/task/requeue-failed", dependencies=deps)
+    @app.post("/agent-scheduler/v1/task/requeue-failed", dependencies=guard)
     def requeue_failed_tasks():
         failed_tasks = task_manager.get_tasks(status=TaskStatus.FAILED)
         if (len(failed_tasks)) == 0:
@@ -430,8 +466,8 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
 
         return {"success": True, "message": f"Requeued {len(failed_tasks)} failed tasks"}
 
-    @app.post("/agent-scheduler/v1/delete/{id}", dependencies=deps, deprecated=True)
-    @app.delete("/agent-scheduler/v1/task/{id}", dependencies=deps)
+    @app.post("/agent-scheduler/v1/delete/{id}", dependencies=guard, deprecated=True)
+    @app.delete("/agent-scheduler/v1/task/{id}", dependencies=guard)
     def delete_task(id: str):
         if progress.current_task == id:
             shared.state.interrupt()
@@ -442,8 +478,8 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
         forget_task_progress(id)
         return {"success": True, "message": "Task deleted"}
 
-    @app.post("/agent-scheduler/v1/move/{id}/{over_id}", dependencies=deps, deprecated=True)
-    @app.post("/agent-scheduler/v1/task/{id}/move/{over_id}", dependencies=deps)
+    @app.post("/agent-scheduler/v1/move/{id}/{over_id}", dependencies=guard, deprecated=True)
+    @app.post("/agent-scheduler/v1/task/{id}/move/{over_id}", dependencies=guard)
     def move_task(id: str, over_id: str):
         task = task_manager.get_task(id)
         if task is None:
@@ -463,8 +499,8 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
             task_manager.prioritize_task(id, over_task.priority)
             return {"success": True, "message": "Task moved"}
 
-    @app.post("/agent-scheduler/v1/bookmark/{id}", dependencies=deps, deprecated=True)
-    @app.post("/agent-scheduler/v1/task/{id}/bookmark", dependencies=deps)
+    @app.post("/agent-scheduler/v1/bookmark/{id}", dependencies=guard, deprecated=True)
+    @app.post("/agent-scheduler/v1/task/{id}/bookmark", dependencies=guard)
     def pin_task(id: str):
         task = task_manager.get_task(id)
         if task is None:
@@ -474,8 +510,8 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
         task_manager.update_task(task)
         return {"success": True, "message": "Task bookmarked"}
 
-    @app.post("/agent-scheduler/v1/unbookmark/{id}", dependencies=deps, deprecated=True)
-    @app.post("/agent-scheduler/v1/task/{id}/unbookmark")
+    @app.post("/agent-scheduler/v1/unbookmark/{id}", dependencies=guard, deprecated=True)
+    @app.post("/agent-scheduler/v1/task/{id}/unbookmark", dependencies=guard)
     def unpin_task(id: str):
         task = task_manager.get_task(id)
         if task is None:
@@ -485,8 +521,8 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
         task_manager.update_task(task)
         return {"success": True, "message": "Task unbookmarked"}
 
-    @app.post("/agent-scheduler/v1/rename/{id}", dependencies=deps, deprecated=True)
-    @app.post("/agent-scheduler/v1/task/{id}/rename", dependencies=deps)
+    @app.post("/agent-scheduler/v1/rename/{id}", dependencies=guard, deprecated=True)
+    @app.post("/agent-scheduler/v1/task/{id}/rename", dependencies=guard)
     def rename_task(id: str, name: str):
         task = task_manager.get_task(id)
         if task is None:
@@ -496,8 +532,8 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
         task_manager.update_task(task)
         return {"success": True, "message": "Task renamed."}
 
-    @app.get("/agent-scheduler/v1/results/{id}", dependencies=deps, deprecated=True)
-    @app.get("/agent-scheduler/v1/task/{id}/results", dependencies=deps)
+    @app.get("/agent-scheduler/v1/results/{id}", dependencies=guard, deprecated=True)
+    @app.get("/agent-scheduler/v1/task/{id}/results", dependencies=guard)
     def get_task_results(id: str, zip: Optional[bool] = False):
         task = task_manager.get_task(id)
         if task is None:
@@ -546,20 +582,20 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
 
             return {"success": True, "data": data}
 
-    @app.post("/agent-scheduler/v1/pause", dependencies=deps, deprecated=True)
-    @app.post("/agent-scheduler/v1/queue/pause", dependencies=deps)
+    @app.post("/agent-scheduler/v1/pause", dependencies=guard, deprecated=True)
+    @app.post("/agent-scheduler/v1/queue/pause", dependencies=guard)
     def pause_queue():
         shared.opts.queue_paused = True
         return {"success": True, "message": "Queue paused."}
 
-    @app.post("/agent-scheduler/v1/resume", dependencies=deps, deprecated=True)
-    @app.post("/agent-scheduler/v1/queue/resume", dependencies=deps)
+    @app.post("/agent-scheduler/v1/resume", dependencies=guard, deprecated=True)
+    @app.post("/agent-scheduler/v1/queue/resume", dependencies=guard)
     def resume_queue():
         shared.opts.queue_paused = False
         TaskRunner.instance.execute_pending_tasks_threading()
         return {"success": True, "message": "Queue resumed."}
 
-    @app.get("/agent-scheduler/v1/queue/status", dependencies=deps)
+    @app.get("/agent-scheduler/v1/queue/status", dependencies=guard)
     def queue_state():
         """The queue's state without the task list -- cheap enough to poll."""
 
@@ -570,7 +606,7 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
             "running": TaskRunner.instance.is_executing_task,
         }
 
-    @app.post("/agent-scheduler/v1/unload-models", dependencies=deps)
+    @app.post("/agent-scheduler/v1/unload-models", dependencies=guard)
     def unload_models():
         success, message = forge_compat.unload_models(timeout=60.0)
         if success:
@@ -578,7 +614,7 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
             log.info("[AgentScheduler] Models unloaded on request")
         return {"success": success, "message": message}
 
-    @app.post("/agent-scheduler/v1/queue/clear", dependencies=deps)
+    @app.post("/agent-scheduler/v1/queue/clear", dependencies=guard)
     def clear_queue():
         pending = task_manager.get_tasks(status=TaskStatus.PENDING, limit=100000)
         task_manager.delete_tasks(status=TaskStatus.PENDING)
@@ -586,7 +622,7 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
             forget_task_progress(task.id)
         return {"success": True, "message": "Queue cleared."}
 
-    @app.post("/agent-scheduler/v1/history/clear", dependencies=deps)
+    @app.post("/agent-scheduler/v1/history/clear", dependencies=guard)
     def clear_history():
         task_manager.delete_tasks(
             status=[

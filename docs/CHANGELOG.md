@@ -1,5 +1,15 @@
 # Changelog
 
+## aoleg fork — security fix for queue import (2026-12-14)
+
+Fixes [issue #1](https://github.com/aoleg/sd-webui-agent-scheduler-neo/issues/1): a queue import could run arbitrary code, and any web page could send one. Update if your WebUI is reachable from other machines (`--listen`, `--share`), and also if it is not: the cross-site part works against a WebUI on 127.0.0.1 through any browser on the same machine. It was there since the original extension, on every host.
+
+### Fixed
+
+- **Imported tasks could run code.** A task's script arguments are stored as pickle, and `POST /agent-scheduler/v1/import` stored the pickle from the uploaded file as it was, so it was unpickled when the task ran. Imported script arguments now go through a restricted loader that builds only plain data (lists, dicts, strings, numbers, numpy arrays, PIL images, enum members, ControlNet units) and stores them again. A task with anything else is skipped, and the import says which and why. Queues exported by this extension import as before.
+- **Any web page could call the extension's routes.** A browser sends a POST with a body and no `Content-Type` to another origin without a CORS preflight, and FastAPI reads such a body as JSON, so a page on any site could import a queue, clear it or resume it on a WebUI listening on 127.0.0.1. All routes now refuse requests the browser marks as coming from another site, and requests whose `Origin` is not the WebUI itself. Origins allowed with `--cors-allow-origins` or `--cors-allow-origins-regex` still pass. Scripts and API clients send no `Origin` and are not affected.
+- **`--api-auth` did not cover every route.** Import, export, the unbookmark route and the sampler and checkpoint lists were open without credentials. They now ask for them like the other routes.
+
 ## aoleg fork — reForge support (2026-12-14)
 
 The extension now runs on reForge (Panchovix's fork, Gradio 6, native ComfyUI backend) as well as Forge Neo, from one code base. Forge Neo behaves as before.
