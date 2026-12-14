@@ -602,6 +602,10 @@ def get_task_results(task_id: str, image_idx: int = None):
     return res
 
 
+def on_history_image_select(task_id: str, evt: gr.SelectData):
+    return get_task_results(task_id, image_idx=int(evt.index or 0))
+
+
 def remove_old_tasks():
     # delete task that are too old
 
@@ -795,11 +799,6 @@ def on_ui_tab(**_kwargs):
                                 visible=False,
                                 show_label=False,
                             )
-                            selected_image_id = gr.Textbox(
-                                elem_id="agent_scheduler_history_selected_image",
-                                visible=False,
-                                show_label=False,
-                            )
 
         # register event handlers
         status.change(
@@ -826,9 +825,11 @@ def on_ui_tab(**_kwargs):
             inputs=[selected_task],
             outputs=[infotext, result_actions, galerry, generation_info, download_files, html_log],
         )
-        selected_image_id.change(
-            fn=lambda x, y: get_task_results(x, image_idx=int(y)),
-            inputs=[selected_task, selected_image_id],
+        # The gallery's own event, not the clicked element's position: Gradio 6
+        # wraps each thumbnail, and arrow keys change the image without a click.
+        galerry.select(
+            fn=on_history_image_select,
+            inputs=[selected_task],
             outputs=[infotext, result_actions],
         )
         try:

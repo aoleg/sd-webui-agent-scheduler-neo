@@ -673,10 +673,31 @@ const HISTORY_TAB_ELEMENTS = [
   '#agent_scheduler_action_clear_history',
   '#agent_scheduler_action_requeue',
   '#agent_scheduler_history_selected_task textarea',
-  '#agent_scheduler_history_selected_image textarea',
-  '#agent_scheduler_history_gallery',
   '#agent_scheduler_action_search_history input',
 ];
+
+// reForge sets a component's tooltip once, from gradio_config, so a button
+// that Gradio unmounts and mounts again (a row the server hides and shows, as
+// the History result actions) comes back without one: fill it in on hover.
+function initTooltipRefill() {
+  type ConfigComponent = { props?: { elem_id?: string; webui_tooltip?: string } };
+  const components: ConfigComponent[] =
+    (window as unknown as { gradio_config?: { components?: ConfigComponent[] } }).gradio_config
+      ?.components ?? [];
+  const tooltips = new Map<string, string>();
+  components.forEach(({ props }) => {
+    if (props?.elem_id?.startsWith('agent_scheduler') && props.webui_tooltip) {
+      tooltips.set(props.elem_id, props.webui_tooltip);
+    }
+  });
+  if (tooltips.size === 0) return;
+
+  gradioApp().addEventListener('mouseover', e => {
+    const element = (e.target as Element | null)?.closest?.<HTMLElement>('[id^="agent_scheduler"]');
+    const tooltip = element != null ? tooltips.get(element.id) : undefined;
+    if (element != null && tooltip != null && !element.title) element.title = tooltip;
+  });
+}
 
 // Shown and not display:none; false for a tab that is not mounted yet.
 function isShown(selector: string) {
@@ -1333,23 +1354,8 @@ function initHistoryTab() {
   const resultTaskId = gradioApp().querySelector<HTMLTextAreaElement>(
     '#agent_scheduler_history_selected_task textarea'
   )!;
-  const resultImageId = gradioApp().querySelector<HTMLTextAreaElement>(
-    '#agent_scheduler_history_selected_image textarea'
-  )!;
-  const resultGallery = gradioApp().querySelector<HTMLDivElement>(
-    '#agent_scheduler_history_gallery'
-  )!;
-  resultGallery.addEventListener('click', e => {
-    const target = e.target as Element | null;
-    if (target?.tagName === 'IMG') {
-      const imageIdx = Array.prototype.indexOf.call(
-        target.parentElement!.parentElement!.children,
-        target.parentElement!
-      );
-      resultImageId.value = imageIdx.toString();
-      resultImageId.dispatchEvent(new Event('input', { bubbles: true }));
-    }
-  });
+  // the infotext of the image picked in the gallery comes from the gallery's
+  // select event on the server
 
   window.agent_scheduler_status_filter_changed = value => {
     store.onFilterStatus(value?.toLowerCase() as TaskStatus | undefined);
@@ -1598,6 +1604,7 @@ onUiLoaded(function initAgentScheduler() {
   if (agentSchedulerInitialized) return;
   agentSchedulerInitialized = true;
   initTabChangeHandler();
+  initTooltipRefill();
   // On reForge a grid mounts in a tab that is already shown, which the style
   // observer of initTabChangeHandler never sees change: load it now.
   whenAllMounted(PENDING_TAB_ELEMENTS, () => {
