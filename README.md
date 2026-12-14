@@ -1,6 +1,6 @@
 # Agent Scheduler Neo (Yet Another Fork)
 
-Agent Scheduler Neo is a task queue for **Forge Neo** (`sd-webui-forge-classic`). It lets you stack up txt2img and img2img jobs instead of babysitting one generation at a time.
+Agent Scheduler Neo is a task queue for **Forge Neo** (`sd-webui-forge-classic`) and the new **reForge** (Gradio 6). It lets you stack up txt2img and img2img jobs instead of babysitting one generation at a time.
 
 I went looking for a working scheduler extension for Forge Neo and found two forks, both half-working. The UI was unreliable, VRAM crept up over a long queue, and neither could switch checkpoints between queued tasks, which was also broken in the original Forge. I had Claude do a full overhaul of the extension to fix those three things properly.
 
