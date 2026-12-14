@@ -271,7 +271,7 @@ class Script(scripts.Script):
                 "⏏",
                 elem_id=f"{id_part}_enqueue_unload",
                 elem_classes=["agent-scheduler-unload"],
-                tooltip="Unload all models from VRAM and RAM.",
+                tooltip=f"Unload all models{forge_compat.host.unload_note or ' from VRAM and RAM'}.",
             )
 
     # ------------------------------------------------------------------ #
@@ -967,7 +967,7 @@ def on_ui_settings():
         "queue_free_vram_between_tasks",
         shared.OptionInfo(
             False,
-            "Unload all models between queued tasks",
+            "Unload all models between queued tasks" + forge_compat.host.unload_note,
             gr.Checkbox,
             {},
             section=section,
@@ -977,7 +977,8 @@ def on_ui_settings():
         idle_unload.OPTION,
         shared.OptionInfo(
             0,
-            "Unload all models after this many idle minutes, queued and manual generations alike (0 = never)",
+            "Unload all models after this many idle minutes, queued and manual generations alike (0 = never)"
+            + forge_compat.host.unload_note,
             gr.Slider,
             {"minimum": 0, "maximum": 240, "step": 1},
             section=section,

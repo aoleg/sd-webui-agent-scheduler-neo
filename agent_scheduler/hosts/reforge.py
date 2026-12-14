@@ -11,8 +11,14 @@ loads on reForge's main thread under the queue lock, the way reForge applies its
 own ``override_settings``. That works the same in both checkpoint load modes
 and with ``sd_checkpoints_limit`` above 1.
 
-Memory still keeps the A1111 behaviour of ``Host``: there is no ``backend``
-package; memory management is ComfyUI's ``comfy.model_management`` (phase 6).
+Memory: there is no ``backend`` package; memory management is ComfyUI's
+``comfy.model_management``. Unloading uses reForge's own
+``sd_models.unload_model_weights`` (its Settings button "Unload SD checkpoint to
+RAM" and its API call it under the queue lock): it unloads every loaded model
+from VRAM, drops the stale entries the dynamic-VRAM bookkeeping keeps, and
+leaves the models in RAM, so the next generation does not read them from disk
+again. Freeing RAM too would mean tearing the checkpoints down
+(``complete_model_teardown``), which the extension does not do (D8).
 
 What is here: ``modules_forge.main_thread`` is the older Forge one. It has
 ``async_run`` / ``run_detached`` / ``run_and_wait_result`` over ``lock``,
@@ -46,6 +52,7 @@ Dtypes, devices and kernels are machine settings and stay as they are."""
 class ReForgeHost(Host):
     name = "reforge"
     label = "reForge"
+    unload_note = " (from VRAM; reForge keeps them in RAM)"
 
     def __init__(self):
         super().__init__()
@@ -135,6 +142,40 @@ class ReForgeHost(Host):
                 f"{len(checkpoints) - len(kept)} of other families left out"
             )
         return kept
+
+    # ------------------------------------------------------------------ #
+    # memory
+    # ------------------------------------------------------------------ #
+
+    # ``unload_all_models`` is the one of ``Host``: ``sd_models.unload_model_weights()``,
+    # which on reForge frees VRAM only and answers a string when nothing is loaded.
+
+    def unload_between_tasks(self) -> None:
+        from modules import sd_models
+        from modules.call_queue import queue_lock
+
+        # The runner has let go of the queue lock; a Generate click that took it
+        # meanwhile is using the models, which then stay.
+        if not queue_lock.acquire(blocking=False):
+            log.debug("[AgentScheduler] A generation is running, the models stay loaded")
+            return
+        try:
+            sd_models.unload_model_weights()
+        except Exception as e:
+            log.error(f"[AgentScheduler] unload_model_weights failed: {e}")
+        finally:
+            queue_lock.release()
+
+    def memory_extras(self) -> Dict[str, float]:
+        try:
+            from comfy import model_management
+        except Exception:
+            return {}
+        mib = 1024 * 1024
+        return {
+            "free": model_management.get_free_memory(model_management.get_torch_device()) / mib,
+            "models": float(len(model_management.current_loaded_models)),
+        }
 
     def _reclaim_abandoned(self) -> None:
         mt = self.main_thread

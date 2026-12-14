@@ -316,7 +316,8 @@ def generation_in_progress() -> bool:
 
 def unload_models(timeout: float = 120.0) -> Tuple[bool, str]:
     """
-    Unload every model from VRAM and RAM, unless a generation is running.
+    Unload every model from VRAM and RAM (VRAM only on reForge, D8), unless a
+    generation is running.
 
     Holds WebUI's queue lock for the duration, so a generation that starts in
     the meantime waits for the unload instead of racing it.  Returns

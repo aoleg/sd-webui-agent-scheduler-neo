@@ -34,6 +34,9 @@ class Host:
     is_forge = False
     """True on Forge / Forge Neo, whose model selection goes through ``main_entry``."""
 
+    unload_note = ""
+    """Added to the unload labels where the host's unload does less than "VRAM and RAM"."""
+
     def __init__(self):
         self.main_thread = _import_main_thread()
 
@@ -159,6 +162,7 @@ class Host:
         from modules import sd_models
 
         # The same call as Settings > Actions > "Unload All Models": VRAM and RAM.
+        # On reForge the same function frees VRAM only (its "Unload SD checkpoint to RAM").
         sd_models.unload_model_weights()
 
     def unload_between_tasks(self) -> None:

@@ -86,7 +86,7 @@ Longer answer: a failed generation returns `<div class='error'>` with the HTML-e
 Beside **Enqueue** there are two small buttons, and under it one line of text:
 
 - **⏸ / ▶** pauses or resumes the queue. A running task finishes; nothing new starts while paused.
-- **⏏** unloads all models from VRAM and RAM, the same as Settings → Actions → Unload All Models. It does nothing while a generation is running.
+- **⏏** unloads all models from VRAM and RAM, the same as Settings → Actions → Unload All Models. It does nothing while a generation is running. On reForge it frees VRAM only and keeps the models in RAM, the same as reForge's Settings → Actions → Unload SD checkpoint to RAM.
 - The status line reads "Queue empty", "Queue running, 3 waiting" or "Queue paused, 3 waiting". It is updated every 5 seconds while the queue works and every 30 seconds otherwise, and not at all while the browser tab is in the background.
 
 A task that goes into a paused queue just sits there, which is easy to miss from the txt2img tab. The Enqueue button now answers "Queued (paused)" and a notice says so.
@@ -106,8 +106,8 @@ The buttons and the status line have one setting each. The buttons take no heigh
 | --- | --- | --- |
 | Show the queue status | on | The status line under Enqueue. Needs a UI reload. |
 | Show Pause / Resume and Unload models at the Enqueue button | on | The two buttons beside Enqueue. Needs a UI reload. |
-| Unload all models after this many idle minutes | 0 (never) | Counts from the end of the last generation, queued or manual, and then unloads all models from VRAM and RAM. Nothing is unloaded while something runs. The next generation loads the models again. |
-| Unload all models between queued tasks | off | Calls Forge's `unload_all_models()` after every task. Slower, but keeps VRAM flat on long unattended runs. |
+| Unload all models after this many idle minutes | 0 (never) | Counts from the end of the last generation, queued or manual, and then unloads all models from VRAM and RAM (VRAM only on reForge). Nothing is unloaded while something runs. The next generation loads the models again. |
+| Unload all models between queued tasks | off | Calls Forge's `unload_all_models()` after every task, or reForge's `unload_model_weights()` (VRAM only). Slower, but keeps VRAM flat on long unattended runs. |
 | Log VRAM usage after each queued task | off | Prints allocated / reserved / free VRAM and the loaded-model count to the console after each task. |
 | Save the checkpoint chosen by a queued task to config.json | off | Off by default so an unattended queue doesn't rewrite your UI defaults. |
 
