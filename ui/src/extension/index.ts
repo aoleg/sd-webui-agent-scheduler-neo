@@ -64,6 +64,9 @@ declare global {
     onProgress?: (res: ProgressResponse) => void
   ): void;
   function onUiLoaded(callback: () => void): void;
+  // reForge only: called for each element matching selector as it mounts
+  function onElementMounted(selector: string, callback: (element: HTMLElement) => void): void;
+  function onOptionsAvailable(callback: () => void): void;
   function notify(response: ResponseStatus): void;
   function submit(...args: any[]): any[];
   function submit_txt2img(...args: any[]): any[];
@@ -580,6 +583,75 @@ function showTaskProgress(task_id: string, type: string | undefined, callback: (
   // Agent Scheduler gallery.
 }
 
+// Forge Neo (Gradio 4) mounts every tab at load. reForge (Gradio 6) mounts a
+// tab panel, and a closed accordion's content, the first time it is opened, so
+// anything outside txt2img may not exist yet when onUiLoaded runs.
+function whenMounted(selector: string, callback: (element: HTMLElement) => void) {
+  const element = gradioApp().querySelector<HTMLElement>(selector);
+  if (element != null) {
+    callback(element);
+    return;
+  }
+
+  let done = false;
+  const once = (el: HTMLElement) => {
+    if (done) return;
+    done = true;
+    callback(el);
+  };
+
+  if (typeof onElementMounted === 'function') {
+    onElementMounted(selector, once);
+  } else {
+    const retry = () => {
+      const el = gradioApp().querySelector<HTMLElement>(selector);
+      if (el != null) once(el);
+      else setTimeout(retry, 500);
+    };
+    setTimeout(retry, 500);
+  }
+}
+
+// Gradio 6 mounts the children of a tab one by one, so a component can be there
+// before its siblings: wait for every element the caller is going to use.
+function whenAllMounted(selectors: string[], callback: () => void) {
+  const [first, ...rest] = selectors;
+  if (first == null) {
+    callback();
+    return;
+  }
+  whenMounted(first, () => whenAllMounted(rest, callback));
+}
+
+const PENDING_TAB_ELEMENTS = [
+  '#agent_scheduler_pending_tasks_grid',
+  '#agent_scheduler_action_reload',
+  '#agent_scheduler_action_pause',
+  '#agent_scheduler_action_resume',
+  '#agent_scheduler_action_clear_queue',
+  '#agent_scheduler_action_import',
+  '#agent_scheduler_import_file',
+  '#agent_scheduler_action_export',
+  '#agent_scheduler_action_search input',
+];
+
+const HISTORY_TAB_ELEMENTS = [
+  '#agent_scheduler_history_tasks_grid',
+  '#agent_scheduler_action_refresh_history',
+  '#agent_scheduler_action_clear_history',
+  '#agent_scheduler_action_requeue',
+  '#agent_scheduler_history_selected_task textarea',
+  '#agent_scheduler_history_selected_image textarea',
+  '#agent_scheduler_history_gallery',
+  '#agent_scheduler_action_search_history input',
+];
+
+// Shown and not display:none; false for a tab that is not mounted yet.
+function isShown(selector: string) {
+  const element = gradioApp().querySelector<HTMLElement>(selector);
+  return element != null && element.style.display !== 'none' && element.getClientRects().length > 0;
+}
+
 function initQueueHandler() {
   const getUiCheckpoint = (is_img2img: boolean) => {
     const enqueue_wrapper_model = gradioApp().querySelector<HTMLInputElement>(
@@ -598,9 +670,13 @@ function initQueueHandler() {
     return setting_sd_model?.value ?? 'Current Checkpoint';
   };
 
+  const enqueueButton = (isImg2Img: boolean) =>
+    gradioApp().querySelector<HTMLButtonElement>(isImg2Img ? '#img2img_enqueue' : '#txt2img_enqueue');
+
   const makeSubmitEnqueue =
-    (isImg2Img: boolean, button: HTMLButtonElement | null) =>
+    (isImg2Img: boolean) =>
     (...args: any[]) => {
+      const button = enqueueButton(isImg2Img);
       // Deliberately NOT create_submit_args(): that helper strips the last 3-5
       // values on the assumption that Gradio appended the output components'
       // current values. This dependency declares no outputs, so there is
@@ -641,11 +717,9 @@ function initQueueHandler() {
       return res;
     };
 
-  const btnEnqueue = gradioApp().querySelector<HTMLButtonElement>('#txt2img_enqueue')!;
-  window.submit_enqueue = makeSubmitEnqueue(false, btnEnqueue);
-
-  const btnImg2ImgEnqueue = gradioApp().querySelector<HTMLButtonElement>('#img2img_enqueue')!;
-  window.submit_enqueue_img2img = makeSubmitEnqueue(true, btnImg2ImgEnqueue);
+  window.submit_enqueue = makeSubmitEnqueue(false);
+  window.submit_enqueue_img2img = makeSubmitEnqueue(true);
+  const clickEnqueue = (isImg2Img: boolean) => enqueueButton(isImg2Img)?.click();
 
   initQueueControls();
 
@@ -655,12 +729,16 @@ function initQueueHandler() {
     interrogateCol.classList.add('has-queue-button');
   }
 
-  // setup keyboard shortcut
-  const setting = gradioApp().querySelector<HTMLTextAreaElement>(
-    '#setting_queue_keyboard_shortcut textarea'
-  )!;
-  if (!setting.value.includes('Disabled')) {
-    const parts = setting.value.split('+');
+  // setup keyboard shortcut: from the options, since the Settings tab may not
+  // be mounted (reForge); the setting's own textarea is the fallback
+  const setupShortcut = () => {
+    const value =
+      ((opts as Record<string, unknown>)['queue_keyboard_shortcut'] as string | undefined) ??
+      gradioApp().querySelector<HTMLTextAreaElement>('#setting_queue_keyboard_shortcut textarea')
+        ?.value;
+    if (value == null || value.includes('Disabled')) return;
+
+    const parts = value.split('+');
     const code = parts.pop();
 
     const handleShortcut = (e: KeyboardEvent) => {
@@ -675,23 +753,21 @@ function initQueueHandler() {
 
       const activeTab = get_tab_index('tabs');
       if (activeTab === 0) {
-        btnEnqueue.click();
+        clickEnqueue(false);
       } else if (activeTab === 1) {
-        btnImg2ImgEnqueue.click();
+        clickEnqueue(true);
       }
     };
 
     window.addEventListener('keydown', handleShortcut);
 
-    const txt2imgPrompt = gradioApp().querySelector<HTMLTextAreaElement>(
-      '#txt2img_prompt textarea'
-    )!;
-    txt2imgPrompt.addEventListener('keydown', handleShortcut);
-
-    const img2imgPrompt = gradioApp().querySelector<HTMLTextAreaElement>(
-      '#img2img_prompt textarea'
-    )!;
-    img2imgPrompt.addEventListener('keydown', handleShortcut);
+    whenMounted('#txt2img_prompt textarea', el => el.addEventListener('keydown', handleShortcut));
+    whenMounted('#img2img_prompt textarea', el => el.addEventListener('keydown', handleShortcut));
+  };
+  if (typeof onOptionsAvailable === 'function') {
+    onOptionsAvailable(setupShortcut);
+  } else {
+    setupShortcut();
   }
 
   // watch for current task id change
@@ -708,19 +784,11 @@ function initQueueHandler() {
     const name = prompt('Enter task name');
     if (name == null) return;
     agent_scheduler_set_options(img2img, { name });
-    if (img2img) {
-      btnImg2ImgEnqueue.click();
-    } else {
-      btnEnqueue.click();
-    }
+    clickEnqueue(img2img);
   };
   const queueWithEveryCheckpoint = (img2img = false) => {
     agent_scheduler_set_options(img2img, { allCheckpoints: true });
-    if (img2img) {
-      btnImg2ImgEnqueue.click();
-    } else {
-      btnEnqueue.click();
-    }
+    clickEnqueue(img2img);
   };
 
   appendContextMenuOption('#txt2img_enqueue', 'Queue with task name', () => queueWithTaskName());
@@ -737,9 +805,9 @@ function initQueueHandler() {
   // preview modal save button
   const origModalSaveImage = window.modalSaveImage;
   window.modalSaveImage = (event: Event) => {
-    const tab = gradioApp().querySelector<HTMLDivElement>('#tab_agent_scheduler')!;
-    if (tab.style.display !== 'none') {
-      gradioApp().querySelector<HTMLButtonElement>('#agent_scheduler_save')!.click();
+    const save = gradioApp().querySelector<HTMLButtonElement>('#agent_scheduler_save');
+    if (save != null && isShown('#tab_agent_scheduler')) {
+      save.click();
       event.preventDefault();
     } else {
       origModalSaveImage(event);
@@ -788,11 +856,15 @@ function initTabChangeHandler() {
   } else {
     sharedStore.setState({ uiAsTab: false });
   }
-  observer.observe(gradioApp().querySelector('#agent_scheduler_pending_tasks_tab')!, {
-    attributeFilter: ['style'],
-  });
-  observer.observe(gradioApp().querySelector('#agent_scheduler_history_tab')!, {
-    attributeFilter: ['style'],
+  // the sub-tabs mount when first opened on reForge
+  whenMounted('#agent_scheduler_pending_tasks_tab', el =>
+    observer.observe(el, { attributeFilter: ['style'] })
+  );
+  whenMounted('#agent_scheduler_history_tab', el => {
+    observer.observe(el, { attributeFilter: ['style'] });
+    if (isShown('#agent_scheduler_history_tab')) {
+      sharedStore.setSelectedTab('history');
+    }
   });
 }
 
@@ -1488,8 +1560,8 @@ onUiLoaded(function initAgentScheduler() {
   }
 
   if (agentSchedulerInitialized) return;
-  initTabChangeHandler();
-  initPendingTab();
-  initHistoryTab();
   agentSchedulerInitialized = true;
+  initTabChangeHandler();
+  whenAllMounted(PENDING_TAB_ELEMENTS, initPendingTab);
+  whenAllMounted(HISTORY_TAB_ELEMENTS, initHistoryTab);
 });

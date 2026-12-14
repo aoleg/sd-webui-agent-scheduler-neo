@@ -82,6 +82,10 @@ script_instances: List["Script"] = []
 
 
 class Script(scripts.Script):
+    # reForge: stay out of the Video and Audio tabs, whose generate functions
+    # take a different argument list (ignored by the other hosts)
+    media_tabs = ()
+
     def __init__(self):
         super().__init__()
         self.generate_button = None
