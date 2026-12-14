@@ -669,13 +669,17 @@ class TaskRunner:
         progress.add_task_to_queue(task_id)
         progress.start_task(task_id)
 
+        model = StableDiffusionImg2ImgProcessingAPI if is_img2img else StableDiffusionTxt2ImgProcessingAPI
+        # The WebUI API starts its job under its own task id and finishes it only
+        # when the generation succeeds (Forge Neo, reForge and A1111 alike), so a
+        # failed task left that id in progress.current_task and the runner waited
+        # for it forever. Run it under this task's id: the finally below clears it.
+        if "force_task_id" in (getattr(model, "model_fields", None) or getattr(model, "__fields__", {})):
+            kwargs["force_task_id"] = task_id
+
         res = None
         try:
-            result = (
-                self.api.img2imgapi(StableDiffusionImg2ImgProcessingAPI(**kwargs))
-                if is_img2img
-                else self.api.text2imgapi(StableDiffusionTxt2ImgProcessingAPI(**kwargs))
-            )
+            result = self.api.img2imgapi(model(**kwargs)) if is_img2img else self.api.text2imgapi(model(**kwargs))
             res = result.info
         except Exception as e:
             if any(marker in str(e) for marker in ("CUDA out of memory", "out of memory")):

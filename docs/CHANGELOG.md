@@ -13,11 +13,14 @@ The extension now runs on reForge (Panchovix's fork, Gradio 6, native ComfyUI ba
 - **reForge: "Queue with all checkpoints" keeps the current model family.**
 - **reForge: unloading** through reForge's own `unload_model_weights` (VRAM only, models stay in RAM), and a VRAM log with free memory and the loaded-model count from `comfy.model_management`.
 - **reForge: layout.** The Compact prompt layout puts Enqueue beside the generate box. "Append to main UI" falls back to a tab with a log line.
+- **reForge: API tasks** with reForge's request fields, the model family fields included. Their base64 media fields are kept in the task and left out of the queue and history lists.
 
 ### Fixed
 
 - `POST /agent-scheduler/v1/unload-models` answered 500 on reForge; its main thread has no `condition`.
 - The Enqueue keyboard shortcut is read from the options, not from the Settings textbox, which reForge only builds when Settings is opened.
+- **A failed API task stopped the queue** (all hosts). The WebUI API starts its job under its own task id and finishes it only when the generation succeeds, so after a failure `progress.current_task` stayed set and the runner waited for it forever. API tasks now run under the queue's task id (`force_task_id`), which the runner clears.
+- **`callback_url` was never called for a failed or interrupted task** (all hosts): the callback read the images of a result that does not exist. It now sends the status with no files.
 
 ## aoleg fork — Compact layout, idle unload, queue controls
 

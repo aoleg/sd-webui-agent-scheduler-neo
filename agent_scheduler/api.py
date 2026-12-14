@@ -50,6 +50,23 @@ from .task_helpers import (
 )
 
 
+# reForge's API request fields (FAMILY_FIELDS) that carry base64 files. They stay
+# in the task, but the queue and history lists leave them out.
+REFORGE_MEDIA_FIELDS = (
+    "first_frame",
+    "last_frame",
+    "reference_images",
+    "reference_videos",
+    "reference_video_audios",
+    "reference_audios",
+    "control_video",
+    "pose_video",
+    "face_video",
+    "background_video",
+    "character_mask",
+)
+
+
 def api_callback(callback_url: str, task_id: str, status: TaskStatus, images: list):
     files = []
     for img in images:
@@ -82,11 +99,14 @@ def on_task_finished(
     if not task.api_task_callback:
         return
 
+    # A failed or interrupted task has no result: report its status with no files
+    # (it used to raise here, so the caller never heard of it).
+    images = (result or {}).get("images") or []
     upload = lambda: api_callback(
         task.api_task_callback,
         task_id=task_id,
         status=status,
-        images=result["images"],
+        images=images,
     )
 
     request_with_retry(upload)
@@ -190,6 +210,8 @@ def regsiter_apis(app: App, task_runner: TaskRunner):
         named_args.pop("alwayson_scripts", None)
         named_args.pop("script_args", None)
         named_args.pop("init_images", None)
+        for key in REFORGE_MEDIA_FIELDS:
+            named_args.pop(key, None)
         for image_args in img2img_image_args_by_mode.values():
             for keys in image_args:
                 named_args.pop(keys[0], None)

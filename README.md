@@ -21,7 +21,8 @@ The same extension runs on reForge; it detects the host at start-up and logs `[A
 - **Unloading** (the ⏏ button, the idle timer, "Unload all models between queued tasks") frees VRAM only. reForge keeps the models in RAM, as its own "Unload SD checkpoint to RAM" does, so the next generation does not read them from disk again.
 - **VRAM log.** torch's allocated / reserved figures stay near zero on reForge, because its dynamic VRAM sits outside torch's caching allocator. Watch the log's `free` value and `loaded models`, or `nvidia-smi`.
 - **Layout.** With reForge's "Compact prompt layout", Enqueue goes under the generate box, outside it, where Interrupt and Skip do not cover it. "Append to main UI" is not supported; the queue is a tab, and a log line says so.
-- **Not covered.** The Video and Audio tabs have no Enqueue button. Queueing through the API (`/agent-scheduler/v1/queue/txt2img`, `/img2img`) has not been checked on reForge yet.
+- **API tasks.** `POST /agent-scheduler/v1/queue/txt2img` and `/img2img` take reForge's own request fields, the model family fields (`variant`, `recipes`, `shift`, `reference_images`, ...) included. `checkpoint` and `vae` work as on Forge Neo. The other role files go in `override_settings` (`sd_text_encoder`, `sd_audio_vae`, `sd_latent_upscaler`, `sd_clip_vision`, `sd_audio_encoder`); reForge sets them before a new checkpoint loads.
+- **Not covered.** The Video and Audio tabs have no Enqueue button, and the API queues only txt2img and img2img.
 - **Install.** `install.py` installs SQLAlchemy into reForge's venv on the first start, as on Forge Neo.
 
 ## What was wrong, and what changed
@@ -135,6 +136,7 @@ The buttons and the status line have one setting each. The buttons take no heigh
 
 - `GET /agent-scheduler/v1/queue/status` returns `current_task_id`, `total_pending_tasks`, `paused` and `running` without the task list, so it is cheap to poll.
 - `POST /agent-scheduler/v1/unload-models` unloads all models and answers `{"success": ..., "message": ...}`. It refuses while a generation is running.
+- A task queued with `callback_url` calls back when it fails or is interrupted too, with its `status` and no files. It used to call back only when it was done.
 
 ## Installation
 
