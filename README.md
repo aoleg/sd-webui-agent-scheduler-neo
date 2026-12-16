@@ -57,6 +57,12 @@ Longer answer: upstream appended `"Model hash: <title>"` to `override_settings_t
 
 This fork skips the infotext round-trip entirely. It calls Forge's own `main_entry.checkpoint_change()` and `refresh_model_loading_parameters()` before the task runs, the same path the checkpoint dropdown itself uses. That also sidesteps a second problem: `process_images` restores the previous `override_settings` value in a `finally` block, which leaves `processing.need_global_unload` set and forces a full model unload and reload before the *next* generation, even if it uses the same checkpoint. Consecutive tasks on one checkpoint now cost nothing extra. VAE and text-encoder selection are captured at enqueue time and replayed the same way, and left alone if they can't be resolved rather than being cleared.
 
+### Can I switch the checkpoint while a task is running?
+
+Short answer: yes, on Forge Neo. The running task keeps its own model, and your choice applies when the task is done.
+
+Longer answer: Forge Neo has one global model selection and reads it again before every image of a batch, so a checkpoint picked during a task with Batch Count above 1 used to switch the rest of that batch. Checkpoint, VAE / text-encoder and dtype choices made while a queued task runs are now held until it ends. Afterwards your own selection is put back, so the dropdown and the next Generate agree. Enqueue during a task stores what the dropdown shows, not the running task's model. This covers tasks queued from the UI, not generations started with Generate.
+
 ### Why were task results garbled, and out-of-memory errors never caught?
 
 Short answer: Forge Neo's functions return one more value than A1111's, and upstream read fixed positions.

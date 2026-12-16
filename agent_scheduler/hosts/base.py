@@ -12,6 +12,7 @@ the main-thread helpers below through ``main_thread``.
 """
 
 import time
+from contextlib import nullcontext
 from typing import Any, Dict, List, Optional, Tuple
 
 from modules import shared
@@ -59,6 +60,16 @@ class Host:
         """Forge's VAE / text-encoder selection (empty list on A1111)."""
 
         return list(getattr(shared.opts, "forge_additional_modules", None) or [])
+
+    def current_checkpoint(self) -> Optional[str]:
+        """The checkpoint the UI shows, where a running task can make it differ from the options."""
+
+        return None
+
+    def task_selection(self):
+        """Context manager that keeps the user's model selection apart from the running task's."""
+
+        return nullcontext()
 
     def current_model_options(self) -> Optional[Dict[str, Any]]:
         """The model options a task snapshots besides the checkpoint (None where the host has none)."""

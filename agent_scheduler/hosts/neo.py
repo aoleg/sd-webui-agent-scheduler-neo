@@ -17,8 +17,11 @@ Forge / Forge Neo (sd-webui-forge-classic).
 import os
 from typing import Any, Dict, List, Optional
 
+from modules import processing
+
 from ..helpers import log
 from .base import Host
+from .neo_selection import UiSelection
 
 
 class NeoHost(Host):
@@ -30,10 +33,21 @@ class NeoHost(Host):
         super().__init__()
         self.main_entry = main_entry
         self.memory = memory_management
+        self.ui_selection = UiSelection(main_entry)
 
     # ------------------------------------------------------------------ #
     # model selection
     # ------------------------------------------------------------------ #
+
+    def current_checkpoint(self) -> Optional[str]:
+        return self.ui_selection.checkpoint()
+
+    def current_additional_modules(self) -> List[str]:
+        modules = self.ui_selection.modules()
+        return super().current_additional_modules() if modules is None else modules
+
+    def task_selection(self):
+        return self.ui_selection.task()
 
     def _sanitize_modules(self, additional_modules: Optional[List[str]]) -> Optional[List[str]]:
         """
@@ -77,6 +91,7 @@ class NeoHost(Host):
         # ``model_options`` are reForge's; a task queued there replays its checkpoint here.
         changed = False
         main_entry = self.main_entry
+        unload = processing.need_global_unload
 
         try:
             modules = self._sanitize_modules(additional_modules)
@@ -88,6 +103,7 @@ class NeoHost(Host):
 
             if changed:
                 main_entry.refresh_model_loading_parameters()
+                processing.need_global_unload = unload
         except Exception as e:
             log.error(f"[AgentScheduler] Failed to switch model selection: {e}")
             return False

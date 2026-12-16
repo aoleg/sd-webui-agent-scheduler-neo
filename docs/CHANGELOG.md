@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Forge Neo: switching the checkpoint during a queued batch changed the model of its remaining images.** Forge Neo reads the global selection again before every image. Checkpoint, VAE / text-encoder and dtype choices made while a UI task runs are now held and applied when it ends.
+- **Forge Neo: after a queued task the WebUI stayed on the task's model while the dropdown showed another.** The user's selection is put back after each task, and Enqueue during a task stores the selection the dropdown shows.
+- **The task's model was selected before the generation lock was taken**, so it could reach a generation started from the UI in between.
+
 ## aoleg fork — security fix for queue import (2026-12-14)
 
 Fixes [issue #1](https://github.com/aoleg/sd-webui-agent-scheduler-neo/issues/1): a queue import could run arbitrary code, and any web page could send one. Update if your WebUI is reachable from other machines (`--listen`, `--share`), and also if it is not: the cross-site part works against a WebUI on 127.0.0.1 through any browser on the same machine. It was there since the original extension, on every host.

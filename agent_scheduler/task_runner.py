@@ -484,7 +484,7 @@ class TaskRunner:
     def __execute_and_store(self, task: Task):
         task_id = task.id
         is_img2img = task.type == "img2img"
-        model_changed = False
+        self.__model_changed = False
 
         self.__executing = True
         vram_before = forge_compat.vram_snapshot() if self.debug_memory else None
@@ -505,8 +505,6 @@ class TaskRunner:
                             "settings to the wrong scripts -- re-queue the task."
                         )
                     log.warning(f"[AgentScheduler] Task {task_id}: {change}")
-
-            model_changed = self.__apply_model_selection(task_args)
 
             self.interrupted = None
             self.__saved_images_path = []
@@ -537,7 +535,7 @@ class TaskRunner:
             forget_task_progress(task_id)
 
             forge_compat.release_between_tasks(
-                model_changed=model_changed,
+                model_changed=self.__model_changed,
                 unload_models=getattr(shared.opts, "queue_free_vram_between_tasks", False),
             )
 
@@ -621,7 +619,7 @@ class TaskRunner:
             # anything reading `id_task` sees the task actually being run.
             task_args.named_args["id_task"] = task_id
             ui_args = map_named_args_to_ui_task_args_list(task_args.named_args, task_args.script_args, is_img2img)
-            return self.__execute_ui_task(task_id, is_img2img, *ui_args)
+            return self.__execute_ui_task(task_id, is_img2img, task_args, *ui_args)
 
         return self.__execute_api_task(
             task_id,
@@ -630,10 +628,12 @@ class TaskRunner:
             **task_args.named_args,
         )
 
-    def __execute_ui_task(self, task_id: str, is_img2img: bool, *args):
+    def __execute_ui_task(self, task_id: str, is_img2img: bool, task_args: ParsedTaskArgs, *args):
         func = wrap_gradio_call(img2img if is_img2img else txt2img, add_stats=True)
 
-        with queue_lock:
+        # Under the lock: a generation started from the UI must not see the task's model.
+        with queue_lock, forge_compat.host.task_selection():
+            self.__model_changed = self.__apply_model_selection(task_args)
             shared.state.begin(job=task_id)
             progress.add_task_to_queue(task_id)
             progress.start_task(task_id)
