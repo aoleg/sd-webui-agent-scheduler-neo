@@ -7,6 +7,7 @@
 - **Forge Neo: switching the checkpoint during a queued batch changed the model of its remaining images.** Forge Neo reads the global selection again before every image. Checkpoint, VAE / text-encoder and dtype choices made while a UI task runs are now held and applied when it ends.
 - **Forge Neo: after a queued task the WebUI stayed on the task's model while the dropdown showed another.** The user's selection is put back after each task, and Enqueue during a task stores the selection the dropdown shows.
 - **The task's model was selected before the generation lock was taken**, so it could reach a generation started from the UI in between.
+- **A `Model: ...` entry in Override settings was dropped by Enqueue.** It now picks the task's checkpoint, as it does for Generate, unless another one is chosen in the Enqueue dropdown.
 
 ## aoleg fork — security fix for queue import (2026-12-14)
 
