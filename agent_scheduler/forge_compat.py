@@ -176,6 +176,11 @@ def resolve_checkpoint(name: Optional[str]) -> Optional[str]:
 def current_checkpoint_title() -> Optional[str]:
     from modules import sd_models
 
+    shown = host.current_checkpoint()
+    info = sd_models.get_closet_checkpoint_match(shown) if shown else None
+    if info is not None:
+        return info.title
+
     try:
         info = sd_models.select_checkpoint()
     except FileNotFoundError:
@@ -219,8 +224,8 @@ def apply_model_selection(
     ``config.json`` twice, and leaves ``processing.need_global_unload`` set --
     so the *next* generation always pays for a full unload/reload even when it
     uses the very same checkpoint.  Switching the selection outright is both
-    cheaper and what the user actually asked for: a queued checkpoint stays
-    selected exactly like a manual switch would.
+    cheaper. On Forge Neo ``host.task_selection()`` puts the user's own
+    selection back after the task, without that unload.
     """
 
     return host.apply_model_selection(checkpoint, additional_modules, model_options)

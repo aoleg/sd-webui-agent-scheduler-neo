@@ -435,6 +435,8 @@ class Script(scripts.Script):
                     log.warning("[AgentScheduler] Queue with all checkpoints: no checkpoint to queue")
             else:
                 checkpoints = expand_checkpoint_choice(args[0])
+                if args[0] == checkpoint_current:
+                    checkpoints = [checkpoint_override(generate_args) or checkpoints[0]]
 
             # The VAE / text-encoder selection is not part of the Generate inputs,
             # so capture it now and replay it when the task runs: Forge Neo's
@@ -478,6 +480,18 @@ def parse_enqueue_options(raw) -> dict:
     except ValueError:
         return {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+def checkpoint_override(generate_args) -> Optional[str]:
+    """The ``Model: ...`` entry of Override settings, which Generate prefers to the selected checkpoint."""
+
+    prefix = "Model: "
+    for arg in generate_args:
+        if isinstance(arg, list):
+            for text in arg:
+                if isinstance(text, str) and text.startswith(prefix):
+                    return forge_compat.resolve_checkpoint(text[len(prefix):])
+    return None
 
 
 def expand_checkpoint_choice(choice: Optional[str]) -> List[Optional[str]]:
